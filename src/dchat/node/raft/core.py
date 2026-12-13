@@ -20,7 +20,7 @@ import logging
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 
 from dchat.protocol.messages import (
@@ -43,7 +43,7 @@ from .log import RaftLog
 from .storage import Storage
 
 
-class Role(str, Enum):
+class Role(StrEnum):
     FOLLOWER = "follower"
     CANDIDATE = "candidate"
     LEADER = "leader"

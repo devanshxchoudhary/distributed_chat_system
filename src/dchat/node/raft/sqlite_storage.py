@@ -31,7 +31,8 @@ class SqliteStorage:
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
         await conn.execute(
-            "CREATE TABLE IF NOT EXISTS log (idx INTEGER PRIMARY KEY, term INTEGER NOT NULL, data TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS log "
+            "(idx INTEGER PRIMARY KEY, term INTEGER NOT NULL, data TEXT NOT NULL)"
         )
         await conn.commit()
         return cls(conn)

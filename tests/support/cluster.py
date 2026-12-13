@@ -27,10 +27,10 @@ def free_ports(n: int) -> list[int]:
 
 
 async def wait_until(
-    pred: Callable[[], bool], timeout: float = 20.0, what: str = "condition"
+    pred: Callable[[], bool], limit_s: float = 20.0, what: str = "condition"
 ) -> None:
     loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
+    end = loop.time() + limit_s
     while loop.time() < end:
         if pred():
             return
@@ -90,19 +90,19 @@ class RealCluster:
     def leaders(self) -> list[ClusterNode]:
         return [n for n in self.live() if n.raft.role is Role.LEADER]
 
-    async def wait_leader(self, timeout: float = 20.0) -> ClusterNode:
+    async def wait_leader(self, limit_s: float = 20.0) -> ClusterNode:
         await wait_until(
             lambda: (
                 len(self.leaders()) == 1
                 and all(n.raft.leader_id == self.leaders()[0].raft.node_id for n in self.live())
             ),
-            timeout,
+            limit_s,
             "stable leader",
         )
         return self.leaders()[0]
 
     async def send_until_committed(
-        self, via: ClusterNode, msg_id: str, text: str, timeout: float = 15.0
+        self, via: ClusterNode, msg_id: str, text: str, limit_s: float = 15.0
     ) -> None:
         """Client behaviour: resend the same msg_id until everybody live has committed it."""
 
@@ -110,7 +110,7 @@ class RealCluster:
             return all(any(r.msg_id == msg_id for r in n.raft.chat) for n in self.live())
 
         loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
+        end = loop.time() + limit_s
         while loop.time() < end:
             with contextlib.suppress(Exception):
                 await via.submit(msg_id, "tester", text)

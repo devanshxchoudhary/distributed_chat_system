@@ -176,7 +176,7 @@ async def test_chaos_random_crashes_partitions_preserve_safety() -> None:
     await net.start_all()
     acked: list[str] = []
     counter = 0
-    for round_no in range(120):
+    for _round_no in range(120):
         action = rng.random()
         if action < 0.12 and len(net.up) > 3:
             net.crash(rng.choice(sorted(net.up)))

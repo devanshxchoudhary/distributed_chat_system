@@ -23,7 +23,8 @@ def toml_for(nid: str, ports: dict[str, int], db: Path) -> str:
     return (
         f'node_id = "{nid}"\nhost = "127.0.0.1"\ntcp_port = {ports[nid]}\nws_port = 0\n'
         f'advertise_addr = "127.0.0.1:{ports[nid]}"\ndb_path = "{db.as_posix()}"\n'
-        f"heartbeat_ms = 100\nelection_timeout_ms = [500, 1000]\nseeds = []\n\n[bootstrap_voters]\n{voters}\n"
+        "heartbeat_ms = 100\nelection_timeout_ms = [500, 1000]\nseeds = []\n\n"
+        f"[bootstrap_voters]\n{voters}\n"
     )
 
 
