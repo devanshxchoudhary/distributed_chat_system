@@ -1,0 +1,27 @@
+# Configuration for node-a. One file per node; every node is its own process.
+# For the two-laptop demo, change advertise_host to this laptop's LAN IP and
+# the seed addresses to the other laptop's IP (find it with ipconfig or ip addr).
+
+cluster = "distributed-chat"   # nodes from another cluster are refused at HELLO
+node_id = "node-a"
+rank = 1                       # Bully priority: the highest reachable rank wins
+
+bind_host = "0.0.0.0"          # listen on every network interface
+advertise_host = "127.0.0.1"   # the address other nodes use to reach us (never 0.0.0.0)
+tcp_port = 9001                # server-to-server TCP (our own protocol)
+udp_port = 9100                # discovery broadcast port, the same on every node (phase 2)
+api_port = 8001                # browser HTTP and WebSocket port (phase 6)
+
+db_path = "data/node-a.db"
+log_dir = "data/logs"
+
+# TCP seeds: peers we dial at start-up. In phase 2 these become the fallback
+# for when UDP broadcast is blocked (for example on eduroam).
+seeds = ["127.0.0.1:9002", "127.0.0.1:9003"]
+
+[timeouts]
+connect_ms = 3000              # give up on one TCP connect attempt after this
+backoff_start_ms = 100         # first reconnect delay
+backoff_max_ms = 2000          # reconnect delay never grows above this
+heartbeat_ms = 500             # phase 2
+leader_timeout_ms = 2000       # phase 2
