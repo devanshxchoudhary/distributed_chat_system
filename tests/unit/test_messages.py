@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from dchat.network.udp_discovery import MAX_DATAGRAM, decode_datagram, encode_datagram
 from dchat.protocol.messages import HelloPayload, MessageType, make_envelope
 from dchat.protocol.validation import InvalidMessage, hello_payload, parse_envelope
 
@@ -66,3 +67,57 @@ def test_hello_payload_rejects_other_types() -> None:
     env = make_envelope(MessageType.ACK, cluster="c", sender="node-a", epoch=0)
     with pytest.raises(InvalidMessage):
         hello_payload(env)
+
+
+# -- phase 2 messages ----------------------------------------------------------------------------
+
+
+def test_group_view_payload_is_checked() -> None:
+    member = {
+        "node_id": "node-a",
+        "rank": 1,
+        "uuid": "u-1",
+        "tcp_addr": "127.0.0.1:9001",
+        "api_port": 8001,
+        "status": "delayed",
+    }
+    good = make_envelope(
+        MessageType.GROUP_VIEW,
+        cluster="c",
+        sender="node-a",
+        epoch=0,
+        payload={"view_id": 3, "leader_id": "node-a", "members": [member]},
+    ).model_dump(mode="json")
+    assert parse_envelope(good).payload["view_id"] == 3
+    bad_status = dict(good, payload={**good["payload"], "members": [{**member, "status": "red"}]})
+    with pytest.raises(InvalidMessage):
+        parse_envelope(bad_status)
+    with pytest.raises(InvalidMessage):
+        parse_envelope(dict(good, payload={**good["payload"], "members": []}))
+
+
+@pytest.mark.parametrize(
+    ("msg_type", "payload"),
+    [
+        (MessageType.HEARTBEAT, {"view_id": -1}),
+        (MessageType.HEARTBEAT_ACK, {"view_id": 1, "extra": True}),
+        (MessageType.DISCOVER, {"node_id": "node-a"}),
+        (MessageType.JOIN_REQUEST, {"node_id": "node-a", "rank": 0}),
+        (MessageType.DISCOVER_REPLY, {"leader_id": "node-a"}),
+    ],
+)
+def test_bad_phase2_payloads_are_refused(msg_type: MessageType, payload: dict[str, Any]) -> None:
+    data = make_envelope(msg_type, cluster="c", sender="node-a", epoch=0).model_dump(mode="json")
+    data["payload"] = payload
+    with pytest.raises(InvalidMessage):
+        parse_envelope(data)
+
+
+def test_udp_datagram_round_trip_and_garbage() -> None:
+    env = make_envelope(
+        MessageType.HEARTBEAT, cluster="c", sender="node-a", epoch=0, payload={"view_id": 2}
+    )
+    assert decode_datagram(encode_datagram(env)) == env
+    for junk in (b"not json", b"[1, 2]", b"\xff\xfe", b"x" * (MAX_DATAGRAM + 1)):
+        with pytest.raises(InvalidMessage):
+            decode_datagram(junk)
