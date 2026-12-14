@@ -1,0 +1,29 @@
+Phase 3 acceptance: kill the leader 20 times (R7).
+Command: python scripts/failover_trial.py --runs 20
+Date: 14 Dec 2026. One Linux machine, 3 node processes on 127.0.0.1, real time-outs
+(heartbeat 500 ms, leader suspected after 2 s, ANSWER wait 1 s). Leader killed with SIGKILL.
+Seconds = from the kill until node-a and node-b both follow the new leader (from the JSON log timestamps).
+
+run  killed  new leader epoch    seconds
+  1  node-c  node-b     1->2      3.00  ok
+  2  node-c  node-b     1->2      3.02  ok
+  3  node-c  node-b     1->2      3.00  ok
+  4  node-c  node-b     1->2      3.05  ok
+  5  node-c  node-b     1->2      3.00  ok
+  6  node-c  node-b     1->2      2.98  ok
+  7  node-c  node-b     1->2      3.00  ok
+  8  node-c  node-b     1->2      3.00  ok
+  9  node-c  node-b     1->2      2.98  ok
+ 10  node-c  node-b     1->2      3.00  ok
+ 11  node-c  node-b     1->2      3.00  ok
+ 12  node-c  node-b     1->2      2.98  ok
+ 13  node-c  node-b     1->2      2.98  ok
+ 14  node-c  node-b     1->2      2.99  ok
+ 15  node-c  node-b     1->2      2.99  ok
+ 16  node-c  node-b     1->2      2.99  ok
+ 17  node-c  node-b     1->2      2.98  ok
+ 18  node-c  node-b     1->2      2.99  ok
+ 19  node-c  node-b     1->2      2.98  ok
+ 20  node-c  node-b     1->2      2.98  ok
+
+20 of 20 runs had node-b as new leader within 5 s (min 2.98 s, mean 2.99 s, max 3.05 s)

@@ -47,6 +47,8 @@ def node_config(
             heartbeat_ms=100,
             delayed_ms=300,
             leader_timeout_ms=600,
+            election_answer_ms=300,
+            coordinator_wait_ms=900,
         ),
     )
 

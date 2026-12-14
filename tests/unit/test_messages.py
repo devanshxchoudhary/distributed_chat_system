@@ -104,9 +104,13 @@ def test_group_view_payload_is_checked() -> None:
         (MessageType.DISCOVER, {"node_id": "node-a"}),
         (MessageType.JOIN_REQUEST, {"node_id": "node-a", "rank": 0}),
         (MessageType.DISCOVER_REPLY, {"leader_id": "node-a"}),
+        (MessageType.HEARTBEAT, {"view_id": 1}),  # phase 3: the leader's rank is required
+        (MessageType.ELECTION, {}),
+        (MessageType.ANSWER, {"rank": 0}),
+        (MessageType.COORDINATOR, {"rank": 3, "epoch": 4}),  # the epoch is in the envelope
     ],
 )
-def test_bad_phase2_payloads_are_refused(msg_type: MessageType, payload: dict[str, Any]) -> None:
+def test_bad_payloads_are_refused(msg_type: MessageType, payload: dict[str, Any]) -> None:
     data = make_envelope(msg_type, cluster="c", sender="node-a", epoch=0).model_dump(mode="json")
     data["payload"] = payload
     with pytest.raises(InvalidMessage):
@@ -115,9 +119,19 @@ def test_bad_phase2_payloads_are_refused(msg_type: MessageType, payload: dict[st
 
 def test_udp_datagram_round_trip_and_garbage() -> None:
     env = make_envelope(
-        MessageType.HEARTBEAT, cluster="c", sender="node-a", epoch=0, payload={"view_id": 2}
+        MessageType.HEARTBEAT,
+        cluster="c",
+        sender="node-a",
+        epoch=0,
+        payload={"view_id": 2, "rank": 1},
     )
     assert decode_datagram(encode_datagram(env)) == env
     for junk in (b"not json", b"[1, 2]", b"\xff\xfe", b"x" * (MAX_DATAGRAM + 1)):
         with pytest.raises(InvalidMessage):
             decode_datagram(junk)
+
+
+def test_election_messages_are_accepted() -> None:
+    for msg_type in (MessageType.ELECTION, MessageType.ANSWER, MessageType.COORDINATOR):
+        env = make_envelope(msg_type, cluster="c", sender="node-b", epoch=3, payload={"rank": 2})
+        assert parse_envelope(env.model_dump(mode="json")) == env

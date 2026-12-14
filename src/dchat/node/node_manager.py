@@ -10,23 +10,30 @@ and no hidden races, and the console log reads like a story. The network code
 Events: peer up, peer down, TCP message received, UDP datagram received, and a
 50 ms timer tick.
 
-What a node does in phase 2 (blueprint section 6, node state machine):
+The six node states (blueprint section 6). ``role`` is worked out from a few
+facts in one place (see the ``role`` property), so it can never disagree with them.
 
 ``discovering``
     Broadcasts DISCOVER on UDP every second and sends DISCOVER over TCP to
     every seed it reaches. Dials every member named in the answers. Stops
     after 3 s, or earlier once it is connected to the leader and every member
-    named in the answers.
-``leader``
-    Owns the group view. Adds members on JOIN_REQUEST, copies the failure
-    detector's verdicts into the view, sends GROUP_VIEW on every change and
-    HEARTBEAT to every connected peer every 500 ms.
+    named in the answers. A leader was named -> ``syncing``; none -> ``electing``.
+``syncing``
+    Follows a leader but is not in that leader's group view yet. Sends
+    JOIN_REQUEST until it is. Then it is in sync -> ``backup``. If its own rank
+    is higher than the leader's, it now starts an election and takes over (R8).
+    (Phase 5 adds copying the missed chat history to this step.)
 ``backup``
-    Sends JOIN_REQUEST to the leader until the leader's view includes it,
-    installs every newer GROUP_VIEW, and answers HEARTBEAT with HEARTBEAT_ACK.
+    Installs every newer GROUP_VIEW and answers HEARTBEAT with HEARTBEAT_ACK.
+    Leader silent for 2 s -> ``electing``.
+``electing`` and ``waiting``
+    The two phases of a Bully election (``election/bully.py``).
+``leader``
+    Won the election. Owns the group view, adds members on JOIN_REQUEST,
+    sends GROUP_VIEW on every change and HEARTBEAT every 500 ms.
 
-Who is leader is decided by the stand-in rule in ``election/leader_rule.py``
-until the Bully election arrives in phase 3.
+Epochs (R9): COORDINATOR, HEARTBEAT and GROUP_VIEW from a leader older than the
+one we follow are ignored, and the log says so.
 """
 
 from __future__ import annotations
@@ -42,8 +49,8 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from dchat.discovery.group_view import GroupView
+from dchat.election.bully import Bully
 from dchat.election.heartbeat import FailureDetector, HeartbeatTimer
-from dchat.election.leader_rule import pick_leader
 from dchat.monitoring.events import EventLog
 from dchat.monitoring.logger import NodeLogger
 from dchat.network.connections import Connections, NetEvent, PeerDown, PeerUp, Received
@@ -51,8 +58,11 @@ from dchat.network.udp_discovery import Addr, UdpDiscovery
 from dchat.node.clock import Clock, MonotonicClock
 from dchat.node.config import NodeConfig
 from dchat.protocol.messages import (
+    AnswerPayload,
+    CoordinatorPayload,
     DiscoverPayload,
     DiscoverReplyPayload,
+    ElectionPayload,
     Envelope,
     GroupViewPayload,
     HeartbeatAckPayload,
@@ -71,7 +81,7 @@ TICK_SECONDS = 0.05
 DISCOVER_RESEND_S = 1.0  # UDP may lose a DISCOVER, so we ask again every second
 JOIN_RESEND_S = 1.0  # ... and the same for JOIN_REQUEST until the leader's view has us
 
-Role = Literal["discovering", "leader", "backup"]
+Role = Literal["discovering", "syncing", "backup", "electing", "waiting", "leader"]
 
 
 @dataclass(frozen=True)
@@ -93,8 +103,8 @@ class NodeManager:
         self.config = config
         self.clock = clock or MonotonicClock()
         self.node_uuid = str(uuid.uuid4())  # saved in SQLite from phase 4 on
-        self.role: Role = "discovering"
-        self.epoch = 0  # epochs start counting with the Bully election in phase 3
+        self._discovering = True  # True until discovery has finished
+        self._synced = False  # True once the leader we follow has us in its group view
         self.log = NodeLogger(config.node_id, lambda: (self.role, self.epoch))
         self.events = EventLog()
         self.queue: asyncio.Queue[NodeEventT] = asyncio.Queue(maxsize=EVENT_QUEUE_MAX)
@@ -123,21 +133,33 @@ class NodeManager:
 
         # Phase 2 state.
         self.view = GroupView()
-        self.leader_id: str | None = None
+        self._view_epoch = -1  # the epoch of the leader that sent us our current view
         self.highest_view_seen = 0  # the highest view number any node has told us about
         self.detector = FailureDetector(
             delayed_after=t.delayed_ms / 1000, suspected_after=t.leader_timeout_ms / 1000
         )
         self.heartbeats = HeartbeatTimer(t.heartbeat_ms / 1000)
+        self._leader_timeout = t.leader_timeout_ms / 1000  # leader silent this long -> election
         self.found_via: str | None = None  # "UDP broadcast" or "TCP" once someone answered
         self._discover_started = 0.0
         self._next_discover = 0.0
-        self._leader_named_in_reply: str | None = None
+        self._leader_named_in_reply: tuple[str, int, int] | None = None  # (id, rank, epoch)
         self._members_named_in_replies: set[str] = set()  # reachable members we should connect to
         self._last_join_sent = 0.0
         self._leader_status: PeerStatus = "healthy"  # a backup's own judgment of its leader
-        self._still_discovering: set[str] = set()  # peers that asked DISCOVER and are not done
-        self._passed_over: set[str] = set()  # leaders we stopped following because they went silent
+
+        # Phase 3 state: the Bully election owns the leader id, its rank and the epoch.
+        self.bully = Bully(
+            config.node_id,
+            config.rank,
+            send=self._send_payload,
+            peers=self._election_peers,
+            answer_timeout=t.election_answer_ms / 1000,
+            coordinator_timeout=t.coordinator_wait_ms / 1000,
+            log=self.log,
+        )
+        self.old_epoch_ignored = 0  # how many messages from an older epoch we dropped
+        self._old_epoch_logged: set[tuple[str, int]] = set()  # log each old leader only once
 
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
@@ -146,6 +168,26 @@ class NodeManager:
     @property
     def node_id(self) -> str:
         return self.config.node_id
+
+    @property
+    def role(self) -> Role:
+        """The node state, worked out from discovery, the election and the sync step."""
+        if self._discovering:
+            return "discovering"
+        if self.bully.phase != "idle":
+            return self.bully.phase  # "electing" or "waiting"
+        if self.bully.is_leader:
+            return "leader"
+        return "backup" if self._synced else "syncing"
+
+    @property
+    def leader_id(self) -> str | None:
+        return self.bully.leader_id
+
+    @property
+    def epoch(self) -> int:
+        """The epoch of the leader we follow (our own epoch when we lead)."""
+        return self.bully.epoch
 
     @property
     def tcp_addr(self) -> str:
@@ -169,6 +211,18 @@ class NodeManager:
             payload=payload,
         )
 
+    def _send_payload(self, node_id: str, msg_type: MessageType, payload: BaseModel) -> None:
+        self.conns.send(node_id, self.envelope(msg_type, payload))
+
+    def _election_peers(self) -> dict[str, int]:
+        """node_id -> rank of every connected peer.
+
+        A peer that is still discovering gets our ELECTION too, but ignores it, so to
+        us it looks like a node that did not answer in time. That is the same result
+        as leaving it out, without having to track who is still discovering.
+        """
+        return self.conns.up_ranks()
+
     def make_hello(self) -> Envelope:
         me = self.me()
         hello = HelloPayload(
@@ -177,7 +231,7 @@ class NodeManager:
             uuid=me.uuid,
             tcp_addr=me.tcp_addr,
             api_port=me.api_port,
-            discovering=self.role == "discovering",
+            discovering=self._discovering,
         )
         return self.envelope(MessageType.HELLO, hello)
 
@@ -194,6 +248,7 @@ class NodeManager:
             "node_id": self.node_id,
             "role": self.role,
             "leader": self.leader_id,
+            "epoch": self.epoch,
             "view_id": self.view.view_id,
             "members": {m.node_id: m.status for m in self.view.sorted_members()},
             "found_via": self.found_via,
@@ -276,23 +331,17 @@ class NodeManager:
                 )
                 self.events.add("peer_up", peer=hello.node_id, rank=hello.rank)
                 self.detector.heard(hello.node_id, now)
-                if hello.discovering:
-                    self._still_discovering.add(hello.node_id)
                 if self.role == "discovering":
                     # The TCP half of discovery: ask every node we reach (a seed, or a
                     # node that dialled us) the same question we broadcast on UDP.
                     self.conns.send(
                         hello.node_id, self.envelope(MessageType.DISCOVER, self._discover())
                     )
-                self._update_leader(now)
             case PeerDown(node_id):
                 self.log.warning(
                     "link from %s closed", node_id, extra={"event": "peer_down", "peer": node_id}
                 )
                 self.events.add("peer_down", peer=node_id)
-                self._still_discovering.discard(node_id)
-                self._passed_over.discard(node_id)
-                self._update_leader(now)
             case Received(env):
                 self._on_message(env, now, udp_from=None)
             case UdpReceived(env, addr):
@@ -305,18 +354,6 @@ class NodeManager:
             return  # another cluster on the same network, or our own broadcast
         if udp_from is None:
             self.detector.heard(env.sender, now)  # any TCP message shows the peer is alive
-            if env.sender in self._passed_over:
-                # A leader we gave up on is talking again (for example a frozen process
-                # that was resumed). It may lead again.
-                self._passed_over.discard(env.sender)
-                self._update_leader(now)
-        if env.type is MessageType.DISCOVER:
-            self._still_discovering.add(env.sender)
-        elif env.sender in self._still_discovering and env.type is not MessageType.DISCOVER_REPLY:
-            # It sent HEARTBEAT, GROUP_VIEW, JOIN_REQUEST or an ACK, so it finished discovery
-            # and may now be picked as leader.
-            self._still_discovering.discard(env.sender)
-            self._update_leader(now)
         match env.type:
             case MessageType.DISCOVER:
                 self._on_discover(env, udp_from)
@@ -327,18 +364,25 @@ class NodeManager:
             case MessageType.GROUP_VIEW:
                 self._on_group_view(env)
             case MessageType.HEARTBEAT:
-                self._on_heartbeat(env)
+                self._on_heartbeat(env, now)
             case MessageType.HEARTBEAT_ACK:
                 self._on_heartbeat_ack(env)
+            case MessageType.ELECTION:
+                self._on_election(env, now)
+            case MessageType.ANSWER:
+                self._on_answer(env, now)
+            case MessageType.COORDINATOR:
+                self._on_coordinator(env, now)
             case _:
-                # Phases 3 to 5 add handlers here (ELECTION, MULTICAST, ...).
+                # Phases 4 and 5 add handlers here (MULTICAST, STATE_QUERY, ...).
                 self.log.debug("%s from %s: no handler yet", env.type, env.sender)
 
     def _on_tick(self, now: float) -> None:
         if self.role == "discovering":
             self._discovery_tick(now)
             return
-        self._update_leader(now)
+        if self.bully.tick(now):  # the election time-out ran out and nobody higher answered
+            self._become_leader(now)
         if self.role == "leader":
             self._leader_tick(now)
         else:
@@ -384,8 +428,12 @@ class NodeManager:
                 extra={"event": "discovery_finished"},
             )
         self.events.add("discovery_finished", found_via=self.found_via)
-        self.role = "backup"  # _update_leader sets the real role straight away
-        self._update_leader(now)
+        self._discovering = False
+        if self._leader_named_in_reply is not None:
+            leader, rank, epoch = self._leader_named_in_reply
+            self._on_claim(leader, rank, epoch, now, "DISCOVER_REPLY")
+        else:
+            self.bully.start_election(now, "discovery found no leader")
 
     def _on_discover(self, env: Envelope, udp_from: Addr | None) -> None:
         asker = payload_as(env, DiscoverPayload)
@@ -399,7 +447,8 @@ class NodeManager:
         self.conns.dial(asker.tcp_addr)  # we will need a TCP link with it anyway
         members = {m.node_id: m for m in self.view.sorted_members()}
         members[self.node_id] = self.me()
-        leader = None if self.role == "discovering" else self.leader_id
+        # Name the leader only while we follow one (not while an election is running).
+        leader = self.leader_id if self.role in ("leader", "backup", "syncing") else None
         leader_addr = members[leader].tcp_addr if leader in members else None
         reply = DiscoverReplyPayload(
             leader_id=leader,
@@ -434,8 +483,11 @@ class NodeManager:
                 if member.status != "offline":
                     self._members_named_in_replies.add(member.node_id)
         self.highest_view_seen = max(self.highest_view_seen, reply.view_id)
-        if reply.leader_id is not None:
-            self._leader_named_in_reply = reply.leader_id
+        self.bully.saw_epoch(env.epoch)
+        leader_rank = next((m.rank for m in reply.members if m.node_id == reply.leader_id), None)
+        if reply.leader_id is not None and leader_rank is not None:
+            # The replier follows this leader, so its envelope carries that leader's epoch.
+            self._leader_named_in_reply = (reply.leader_id, leader_rank, env.epoch)
             # Start from the cluster's view, so the numbering continues and members
             # that are offline right now are not forgotten.
             if reply.view_id > 0:
@@ -444,59 +496,132 @@ class NodeManager:
                 )
                 self.view.accept(view)
 
-    # -- who is leader (stand-in until Bully, phase 3) ------------------------------------------
-    def _update_leader(self, now: float) -> None:
+    # -- Bully election and epochs (R7, R8, R9) ------------------------------------------------
+    def _on_election(self, env: Envelope, now: float) -> None:
+        rank = payload_as(env, ElectionPayload).rank
         if self.role == "discovering":
+            if rank < self.config.rank:
+                # We are alive and higher, so we ANSWER. We do not start an election yet:
+                # when discovery ends we either follow the leader it found, or elect.
+                self.log.info(
+                    "ELECTION from %s while discovering; sending ANSWER",
+                    env.sender,
+                    extra={"event": "election_received", "peer": env.sender},
+                )
+                answer = AnswerPayload(rank=self.config.rank)
+                self._send_payload(env.sender, MessageType.ANSWER, answer)
             return
-        # A peer that is still discovering is not ready to lead, so it is left out.
-        reachable = {
-            nid: rank
-            for nid, rank in self.conns.up_ranks().items()
-            if nid not in self._still_discovering
-        }
-        current = self.leader_id
-        if (
-            current in reachable
-            and self.role == "backup"
-            and self.detector.status(current, now, connected=True) == "suspected"
-        ):
-            # Connected but silent for too long: stop following it until it talks again.
-            self.log.warning(
-                "leader %s is suspected; following the next highest rank",
-                current,
-                extra={"event": "leader_suspected", "peer": current},
+        self.bully.on_election(now, env.sender, rank, may_start=self.role != "syncing")
+
+    def _on_answer(self, env: Envelope, now: float) -> None:
+        payload_as(env, AnswerPayload)  # checked, but the sender is all we need
+        self.bully.on_answer(now, env.sender)
+
+    def _on_coordinator(self, env: Envelope, now: float) -> None:
+        if self.role == "discovering":
+            self.bully.saw_epoch(env.epoch)  # we learn the leader from DISCOVER_REPLY instead
+            return
+        rank = payload_as(env, CoordinatorPayload).rank
+        self._on_claim(env.sender, rank, env.epoch, now, "COORDINATOR")
+
+    def _on_claim(self, sender: str, rank: int, epoch: int, now: float, what: str) -> bool:
+        """``sender`` says it leads in ``epoch``. Returns False if we ignore the claim."""
+        was_leader = self.bully.is_leader
+        result = self.bully.on_claim(sender, rank, epoch, coordinator=what == "COORDINATOR")
+        if result == "old":
+            self._ignore_old_epoch(sender, what, epoch)
+            return False
+        if result == "lower":
+            self.log.info(
+                "%s from lower rank %s ignored: we are holding an election and outrank it",
+                what,
+                sender,
+                extra={"event": "lower_claim_ignored", "peer": sender},
             )
-            self._passed_over.add(current)
-        for node_id in self._passed_over:
-            reachable.pop(node_id, None)
-        new = pick_leader(self.node_id, self.config.rank, reachable)
-        if new == current:
-            return
-        self.leader_id = new
-        self.role = "leader" if new == self.node_id else "backup"
-        self.log.info(
-            "leader is now %s (highest rank we can reach)",
-            new,
-            extra={"event": "leader_changed", "peer": new},
-        )
-        self.events.add("leader_changed", leader=new)
-        if new == self.node_id:
-            self._become_leader(now)
-        else:
-            self.role = "backup"
-            self.detector.heard(new, now)  # give the new leader a fair start
+            return False
+        if result == "new":
+            self._synced = False  # we must be in the new leader's view before we count as synced
+            self.log.info(
+                "%s from %s: following leader %s (rank %d), epoch %d%s",
+                what,
+                sender,
+                sender,
+                rank,
+                epoch,
+                "; stepping down" if was_leader else "",
+                extra={"event": "leader_changed", "peer": sender},
+            )
+            self.events.add("leader_changed", leader=sender, epoch=epoch)
+            if rank < self.config.rank:
+                self.log.info(
+                    "we outrank %s; we take over by Bully once we are in sync with it",
+                    sender,
+                    extra={"event": "takeover_pending", "peer": sender},
+                )
+            self.detector.heard(sender, now)  # give the new leader a fair start
             self._leader_status = "healthy"
             self._send_join(now)
+        return True
+
+    def _ignore_old_epoch(self, sender: str, what: str, epoch: int) -> None:
+        """R9: a message from a leader older than ours is dropped. Logged once per leader."""
+        self.old_epoch_ignored += 1
+        if (sender, epoch) in self._old_epoch_logged:
+            return
+        self._old_epoch_logged.add((sender, epoch))
+        self.log.warning(
+            "%s from %s ignored: old epoch %d (we follow %s, epoch %d, rank %d)",
+            what,
+            sender,
+            epoch,
+            self.leader_id,
+            self.epoch,
+            self.bully.leader_rank,
+            extra={"event": "old_epoch_ignored", "peer": sender},
+        )
+        self.events.add("old_epoch_ignored", peer=sender, epoch=epoch, what=what)
 
     def _become_leader(self, now: float) -> None:
-        self.role = "leader"
+        """We won the election: take over the group view and announce it."""
+        self._synced = True
+        self.events.add("became_leader", epoch=self.epoch)
         self.view.take_over(self.me(), self.highest_view_seen)
+        self._view_epoch = self.epoch
         for member in self.view.sorted_members():
             if member.node_id != self.node_id:
                 self.conns.dial(member.tcp_addr)
                 self.detector.heard(member.node_id, now)  # silence counts from now
         self.heartbeats.reset()
-        self._install_and_send("became leader")
+        self._install_and_send(f"won the election, epoch {self.epoch}")
+
+    def _sync_tick(self, now: float) -> None:
+        """Syncing: are we in our leader's group view yet? Then we are in sync (R8).
+
+        In phase 3 "in sync" means: we follow the leader's epoch and its group
+        view includes us. Phase 5 adds catching up on the chat history here.
+        """
+        leader = self.leader_id
+        joined = (
+            self.view.leader_id == leader
+            and self._view_epoch == self.epoch
+            and self.node_id in self.view.members
+        )
+        if not joined:
+            if now - self._last_join_sent >= JOIN_RESEND_S:
+                self._send_join(now)
+            return
+        self._synced = True
+        self.log.info(
+            "in sync with leader %s (epoch %d, view %d)",
+            leader,
+            self.epoch,
+            self.view.view_id,
+            extra={"event": "synced", "peer": leader},
+        )
+        self.events.add("synced", leader=leader, epoch=self.epoch)
+        if self.config.rank > self.bully.leader_rank:
+            # Bully on recovery: a higher rank takes over, but only now that it is in sync.
+            self.bully.start_election(now, f"we outrank leader {leader} and are now in sync")
 
     # -- group view (R5) ------------------------------------------------------------------------
     def _install_and_send(self, why: str) -> None:
@@ -559,12 +684,17 @@ class NodeManager:
     def _on_group_view(self, env: Envelope) -> None:
         view = payload_as(env, GroupViewPayload)
         self.highest_view_seen = max(self.highest_view_seen, view.view_id)
-        if self.role != "backup" or env.sender != self.leader_id:
+        if env.epoch < self.epoch:
+            self._ignore_old_epoch(env.sender, "GROUP_VIEW", env.epoch)
+            return
+        if self.bully.is_leader or env.sender != self.leader_id or env.epoch != self.epoch:
             self.log.debug(
                 "GROUP_VIEW %d from %s ignored (not our leader)", view.view_id, env.sender
             )
             return
-        if self.view.accept(view):
+        # The first view from a leader's epoch always replaces a view from an older epoch.
+        if self.view.accept(view, force=self._view_epoch != env.epoch):
+            self._view_epoch = env.epoch
             self._log_view(f"from {env.sender}")
             for member in view.members:
                 if member.node_id != self.node_id:
@@ -582,17 +712,22 @@ class NodeManager:
         if self.heartbeats.due(now):
             # To every connected peer, not only to members: a node that has just finished
             # discovery learns from this HEARTBEAT that we lead, and then sends JOIN_REQUEST.
-            beat = self.envelope(MessageType.HEARTBEAT, HeartbeatPayload(view_id=self.view.view_id))
+            # A HEARTBEAT carries our epoch (in the envelope) and rank, so a node that
+            # missed our COORDINATOR treats it as one (see _on_heartbeat).
+            beat = self.envelope(
+                MessageType.HEARTBEAT,
+                HeartbeatPayload(view_id=self.view.view_id, rank=self.config.rank),
+            )
             for node_id in self.conns.up_peers():
                 self.conns.send(node_id, beat)
 
     def _backup_tick(self, now: float) -> None:
+        """Every role except leader: watch the leader, sync, and start an election if needed."""
         leader = self.leader_id
         if leader is None:
             return
-        joined = self.view.leader_id == leader and self.node_id in self.view.members
-        if not joined and now - self._last_join_sent >= JOIN_RESEND_S:
-            self._send_join(now)
+        if self.role == "syncing":
+            self._sync_tick(now)
         status = self.detector.status(leader, now, connected=self.conns.is_up(leader))
         if status != self._leader_status:
             self._leader_status = status
@@ -605,16 +740,27 @@ class NodeManager:
                 extra={"event": "leader_health", "peer": leader},
             )
             self.events.add("leader_health", leader=leader, status=status)
+        silence = self.detector.silence(leader, now)
+        if self.bully.phase == "idle" and silence is not None and silence > self._leader_timeout:
+            # R7: no HEARTBEAT (or anything else) from the leader for 2 s.
+            self.bully.start_election(now, f"leader {leader} silent for {silence:.1f} s")
 
-    def _on_heartbeat(self, env: Envelope) -> None:
-        if self.role != "backup" or env.sender != self.leader_id:
+    def _on_heartbeat(self, env: Envelope, now: float) -> None:
+        if self.role == "discovering":
+            self.bully.saw_epoch(env.epoch)
+            return
+        beat = payload_as(env, HeartbeatPayload)
+        # From our own leader this is the normal case ("same"). From anyone else it is a
+        # claim to lead: newer than our leader means we missed a COORDINATOR, so we follow;
+        # older means a deposed leader that has not noticed yet, so we ignore it (R9).
+        if not self._on_claim(env.sender, beat.rank, env.epoch, now, "HEARTBEAT"):
             return
         ack = HeartbeatAckPayload(view_id=self.view.view_id, view_leader=self.view.leader_id)
         self.conns.send(env.sender, self.envelope(MessageType.HEARTBEAT_ACK, ack))
 
     def _on_heartbeat_ack(self, env: Envelope) -> None:
-        if self.role != "leader":
-            return
+        if self.role != "leader" or env.epoch != self.epoch:
+            return  # not for us, or from a member that still follows an older leader
         ack = payload_as(env, HeartbeatAckPayload)
         self.highest_view_seen = max(self.highest_view_seen, ack.view_id)
         mine = self.view.view_id
