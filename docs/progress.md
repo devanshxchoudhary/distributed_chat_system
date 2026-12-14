@@ -11,7 +11,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | 1 | 2 | Skeleton, config, framing, TCP layer with HELLO, readable logs, CI | TESTED |
 | 2 | 3 | UDP discovery with seed fallback, group view, heartbeats, peer health | TESTED |
 | 3 | 4 | Bully election, epochs, rejoin takeover | TESTED |
-| 4 | 5 | Sequencer, reliable multicast, hold-back queue, majority commit, SQLite | NOT STARTED |
+| 4 | 5 | Sequencer, reliable multicast, hold-back queue, majority commit, SQLite | TESTED |
 | 5 | 6 | New-leader state collection, SYNC catch-up, minority rule, failure script | NOT STARTED |
 | 6 | 7 | React chat and dashboard, browser failover | NOT STARTED |
 | 7 | 8 | Two-laptop run, evidence, report form | NOT STARTED |
@@ -21,7 +21,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 
 | ID | Requirement | Status | Test |
 | --- | --- | --- | --- |
-| R1 | Independent node processes, own ports and database | TESTED (ports and processes; the database comes in phase 4) | `tests/failure/test_processes.py` |
+| R1 | Independent node processes, own ports and database | TESTED (own SQLite file per node since phase 4) | `tests/failure/test_processes.py`, `tests/unit/test_database.py` |
 | R2 | TCP framing: partial reads, several frames, bad JSON, oversize | TESTED | `tests/unit/test_framing.py` |
 | R3 | HELLO handshake, reconnect with backoff | TESTED | `tests/network/test_tcp.py` |
 | R22 | Readable console logs and JSON log files | TESTED | `tests/unit/test_logger.py` |
@@ -41,9 +41,20 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | --- | --- | --- | --- |
 | R7 | Bully: ELECTION, ANSWER, COORDINATOR, time-outs | TESTED on one machine (two laptops: phase 7) | `tests/election/test_bully.py`, `tests/failure/test_leader_takeover.py` |
 | R8 | Higher-rank node takes over on rejoin, after syncing | TESTED ("syncing" = in the leader's view and epoch; chat history catch-up joins this step in phase 5) | `tests/election/test_bully_rejoin.py` |
-| R9 | Epochs; messages from older epochs ignored | TESTED (epoch kept in memory; saved in SQLite from phase 4) | `tests/election/test_epochs.py` |
+| R9 | Epochs; messages from older epochs ignored | TESTED (saved in SQLite since phase 4; MULTICAST and COMMIT are checked too) | `tests/election/test_epochs.py`, `tests/failure/test_backup_copy.py` |
 
-R10 to R21, R23, R24 and R26 are NOT STARTED.
+## Requirements touched in phase 4
+
+| ID | Requirement | Status | Test |
+| --- | --- | --- | --- |
+| R10 | Sequencer numbers each message once; duplicates rejected | TESTED | `tests/multicast/test_sequencer.py` |
+| R11 | Reliable multicast: ACK, NACK, retransmission, duplicate detection | TESTED (fake network losing 20%; real TCP) | `tests/multicast/test_reliable.py` |
+| R12 | Hold-back queue; delivery in number order, committed only | TESTED | `tests/multicast/test_holdback.py`, `tests/multicast/test_reliable.py` |
+| R13 | Majority ACK before commit | TESTED | `tests/multicast/test_majority.py` |
+| R14 | Primary-backup: every backup holds the full history | TESTED (real TCP, in one process and with three real processes) | `tests/failure/test_backup_copy.py`, `tests/failure/test_kill9.py` |
+| R18 | Saved to SQLite before ACK; survives kill -9 | TESTED | `tests/multicast/test_reliable.py`, `tests/failure/test_kill9.py`, `tests/unit/test_database.py` |
+
+R15 to R17, R19 to R21, R23, R24 and R26 are NOT STARTED.
 
 ## Phase 1 report
 
@@ -213,3 +224,102 @@ checks M1 to M4).
    lower rank's COORDINATOR cannot stop it.
 6. What Bully cannot do: a network split gives two leaders. What we will add
    against it in phases 4 and 5 (majority acknowledgement).
+
+## Phase 4 report
+
+**Acceptance checklist (blueprint, PR 5):**
+
+- [x] 3 senders x 100 messages on a fake network that drops 20% of messages:
+  every node delivers the same sequence, with no gaps or duplicates
+  (`tests/multicast/test_reliable.py`, 5 random seeds in the suite; we also ran
+  seeds 1 to 20 by hand on 14 Dec 2026, all 20 passed, each needing 7 to 10
+  fake seconds, about 1,000 retransmissions and 15 to 19 NACKs).
+- [x] The same with real processes and real TCP: `python scripts/order_check.py`
+  (300 messages, all three SQLite files identical) and with
+  `--kill node-a` / `--kill node-b` (kill -9 of a backup in the middle of the
+  traffic). 3 runs of each on 14 Dec 2026, all ok in about 5 s.
+- [x] CI: ruff, mypy, 144 tests. The full suite passed several times in a row
+  before the pull request (see the PR for the CI result).
+
+**What was built:**
+
+- `storage/database.py`: one SQLite file per node (`db_path` in the TOML
+  file), WAL mode and `synchronous=FULL`, tables `schema_version`,
+  `node_state` and `messages` (decisions.md D13, D14). The node's uuid and the
+  highest epoch it has seen are saved there, so both survive a restart.
+- `messaging/sequencer.py`: the leader numbers messages 1, 2, 3 ... and
+  answers a duplicate `message_id` with its old number.
+- `messaging/holdback.py`: the hold-back queue (store in any order, deliver
+  committed messages in number order, find gaps).
+- `messaging/reliable_multicast.py`: the leader's ACK bookkeeping and
+  retransmission after 1 s.
+- `messaging/outbox.py`: a typed message is resent to the leader until it is
+  acknowledged.
+- `replication/primary_backup.py`: the whole flow (CLIENT_FORWARD,
+  CLIENT_ACK, MULTICAST, ACK, NACK, COMMIT) and the majority commit, with no
+  sockets (D15).
+- Messages: the six payloads above; HEARTBEAT now carries `committed_seq` and
+  HEARTBEAT_ACK `stored_seq`, so lost COMMITs and ACKs are repaired.
+- `node/node_manager.py`: routes the six messages after the epoch checks,
+  prints `numbered #N` and `DELIVER #N`, and a syncing node is only in sync
+  once it holds the leader's committed history (D16).
+- `--chat USERNAME`: type chat messages in a node's terminal (D17).
+- `scripts/order_check.py`: 3 real processes, 300 messages, optional kill -9.
+- Config: `timeouts.retransmit_ms` (1000).
+
+**Bugs found by testing and fixed before the pull request:**
+
+1. Two existing TCP tests used ACK as a dummy message without a payload. ACK
+   now has a checked payload, so they were dropped as invalid; the tests now
+   send real ACK payloads.
+2. The manual leader-crash demo showed that a restarted highest-rank node
+   could take over before it had fetched the messages it missed, and would
+   then number new messages with numbers that were already used. The
+   `syncing` step now waits for the committed history (D16), and
+   `tests/failure/test_backup_copy.py` checks it.
+
+**Known limits, on purpose for now (phase 5 fixes the first three):**
+
+- **A new leader trusts its own database.** It numbers on from the highest
+  number it holds and does not ask the others first (STATE_QUERY is phase 5).
+  If the old leader crashed right after a message reached only one backup,
+  and that backup is not the new leader, the message can be lost or its
+  number given to another message. The member then logs a conflict and keeps
+  its own copy. It needs the leader to crash after a MULTICAST reached one
+  backup but before it reached the next leader; our demos and tests did not
+  hit it.
+- **The small side of a network split still numbers messages.** It cannot
+  commit or deliver them (no majority), but the leader does not stop numbering
+  and the messages wait without a "no majority" answer. Phase 5 adds that rule
+  and the 2 + 1 partition test over real TCP.
+- A restarted or late node catches up with NACK, 200 messages per request.
+  Phase 5 adds SYNC_REQUEST for this.
+- A message typed on a node that crashes before the leader acknowledged it is
+  lost: the outbox is only in memory. In phase 6 the browser keeps unsent
+  messages and resends them to another node.
+- Total order only: two messages from the same user can be numbered in a
+  different order than typed if the first one's CLIENT_FORWARD is lost and
+  resent (FIFO order per sender is not promised).
+- Members that crashed stay in the group view, so they count in the majority
+  (on purpose, blueprint section 7). A node started alone is a group of one
+  and delivers at once.
+- Only tried on one machine; two laptops come in phase 7.
+
+**What every member should be able to explain:**
+
+1. The life of one message: CLIENT_FORWARD, number, save, MULTICAST, save,
+   ACK, majority, COMMIT, DELIVER (`replication/primary_backup.py`, top of the
+   file), and where the sequencer is (the leader).
+2. Why every node shows the same order: one sequencer numbers everything, and
+   the hold-back queue delivers strictly by number (lecture 10).
+3. The four repair mechanisms: ACK with `stored_seq`, retransmission after
+   1 s, NACK on a gap, duplicate detection by number and by `message_id`.
+   Which one repairs a lost MULTICAST, a lost ACK, a lost COMMIT and a lost
+   CLIENT_FORWARD.
+4. Why "committed" needs a majority, how `committed_up_to` works (sort the
+   stored numbers, take position "majority"), and why crashed members still
+   count.
+5. Why a node writes to SQLite before it sends ACK, and what WAL and
+   `synchronous=FULL` do (R18). What is in each table.
+6. What a new leader does not do yet (state collection, phase 5), and why
+   that matters only when a leader crashes in the middle of a message.
