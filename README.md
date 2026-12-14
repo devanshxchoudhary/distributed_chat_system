@@ -23,30 +23,37 @@ Needs Python 3.12 or newer.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"  # the one install command
 
 python scripts/start_cluster.py node-a node-b node-c   # three nodes, Ctrl+C stops them
-# or one node per terminal:
-python scripts/start_node.py config/node-a.toml
 ```
 
-You should see lines like:
+Each node prints `HELLO accepted from ...` for the other two. Full steps,
+expected output and a crash-and-reconnect demo: [docs/running.md](docs/running.md).
 
-```
-20:35:30 INFO  [node-a starting epoch 0] HELLO accepted from node-b (rank 2, 127.0.0.1:9002)
-```
-
-Each node also writes a JSON log to `data/logs/<node>.jsonl`.
-
-## Checks (the same as CI)
+## Tests (the same four checks as CI)
 
 ```bash
 ruff check .
 ruff format --check .
 mypy src
-pytest -v
+pytest -v          # 46 tests, about one second
 ```
+
+What every test checks, and the manual demo checks: [docs/testing.md](docs/testing.md).
+
+## Documentation
+
+| File | What it says |
+| --- | --- |
+| [docs/running.md](docs/running.md) | Setup, starting nodes, manual demo, logs, config fields |
+| [docs/testing.md](docs/testing.md) | How to run the tests, what each one checks, manual checks |
+| [docs/progress.md](docs/progress.md) | Status of every phase and requirement |
+| [docs/decisions.md](docs/decisions.md) | Design decisions and why we made them |
+
+Rule: every phase updates these files, and they only describe what is
+actually built.
 
 ## Where things are
 
@@ -59,7 +66,7 @@ pytest -v
 | `src/dchat/monitoring/` | Console and JSON logs, in-memory event list |
 | `scripts/` | Start one node or a local cluster |
 | `tests/` | `unit/`, `network/`, `failure/`, and shared `support/` helpers |
-| `docs/` | Decisions and progress |
+| `docs/` | Running, testing, progress, decisions |
 
 The full design (architecture, protocol, algorithms, plan) is in our team
 blueprint. Decisions that shape the code are in [docs/decisions.md](docs/decisions.md).
