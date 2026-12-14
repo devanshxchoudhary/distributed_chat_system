@@ -12,10 +12,13 @@ middleware that already solves a requirement.
 
 ## Status
 
-Phase 1 is done: project skeleton, config files, TCP framing, our own TCP layer
-with the HELLO handshake and reconnect, readable logs and CI. Nodes connect and
-greet each other; they do not elect a leader or carry chat messages yet. See
-[docs/progress.md](docs/progress.md) for every requirement and its status.
+Phases 1 and 2 are done. Nodes find each other by UDP broadcast (or through
+TCP seeds where broadcast is blocked), connect over our own TCP protocol, agree
+on a leader and a numbered group view, and send heartbeats that mark each peer
+healthy, delayed, suspected or offline. The Bully election (phase 3), chat
+messages and the database are not built yet; until phase 3 a simple stand-in
+rule picks the leader. See [docs/progress.md](docs/progress.md) for every
+requirement and its status.
 
 ## Quick start
 
@@ -29,8 +32,11 @@ python -m pip install -e ".[dev]"  # the one install command
 python scripts/start_cluster.py node-a node-b node-c   # three nodes, Ctrl+C stops them
 ```
 
-Each node prints `HELLO accepted from ...` for the other two. Full steps,
-expected output and a crash-and-reconnect demo: [docs/running.md](docs/running.md).
+After about 3 seconds all three print the same `group view N` line with
+leader node-c. Then start `python scripts/start_node.py config/node-d.toml`
+in another terminal: it has no seeds and finds the others by UDP broadcast.
+Full steps, expected output and the crash and freeze demos:
+[docs/running.md](docs/running.md).
 
 ## Tests (the same four checks as CI)
 
@@ -38,7 +44,7 @@ expected output and a crash-and-reconnect demo: [docs/running.md](docs/running.m
 ruff check .
 ruff format --check .
 mypy src
-pytest -v          # 46 tests, about one second
+pytest -v          # 74 tests, about 12 seconds
 ```
 
 What every test checks, and the manual demo checks: [docs/testing.md](docs/testing.md).
@@ -61,11 +67,13 @@ actually built.
 | --- | --- |
 | `config/` | One TOML file per node: id, rank, addresses, ports, seeds, time-outs |
 | `src/dchat/protocol/` | Framing (4-byte length + JSON), message envelope, validation |
-| `src/dchat/network/` | Our own TCP server, outbound links with reconnect, HELLO checks |
-| `src/dchat/node/` | Config loading, clock, the node manager (start, event queue, stop) |
+| `src/dchat/network/` | Our own TCP server, outbound links with reconnect, HELLO checks, UDP discovery |
+| `src/dchat/discovery/` | The group view (numbered member list) |
+| `src/dchat/election/` | Heartbeat failure detector, stand-in leader rule (Bully comes in phase 3) |
+| `src/dchat/node/` | Config loading, clock, the node manager (event queue; discovering, leader and backup roles) |
 | `src/dchat/monitoring/` | Console and JSON logs, in-memory event list |
 | `scripts/` | Start one node or a local cluster |
-| `tests/` | `unit/`, `network/`, `failure/`, and shared `support/` helpers |
+| `tests/` | `unit/`, `election/`, `network/`, `failure/`, and shared `support/` helpers |
 | `docs/` | Running, testing, progress, decisions |
 
 The full design (architecture, protocol, algorithms, plan) is in our team

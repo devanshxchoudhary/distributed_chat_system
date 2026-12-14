@@ -19,7 +19,7 @@ conflicting messages.
 
 Lecture 04 and the report form's "Broadcast" box. Broadcast is blocked on
 eduroam, so each node also has a seed list of TCP addresses. In phase 1 the
-seeds are the only way nodes find each other; UDP comes in phase 2.
+seeds were the only way nodes found each other; UDP was added in phase 2.
 
 ## D3. Clean rebuild, re-typing only small proven pieces from `demo` (13 Dec 2026)
 
@@ -56,3 +56,42 @@ heartbeats, and so on (see docs/progress.md).
 
 `python -m pip install -e ".[dev]"` works on every laptop with no extra tool.
 The `demo` branch used uv, which is one more tool for every member to learn.
+
+## D7. A stand-in leader rule until Bully (14 Dec 2026)
+
+The group view and the heartbeats need a leader, but the Bully election is
+phase 3. Until then each node decides on its own: the leader is the highest
+rank among itself and every peer it has an open TCP connection with
+(`election/leader_rule.py`). Two exceptions: a peer that is still discovering
+is skipped (it says so in its HELLO, or by sending DISCOVER), and a leader that
+has been silent for 2 s is skipped until it talks again.
+
+When all nodes reach each other, this picks the same node Bully would. It has
+no ELECTION, ANSWER or COORDINATOR messages and no epochs, so it is not safe in
+a network split. We wrote it as a separate small file so phase 3 can replace
+it with `election/bully.py` without touching discovery or heartbeats.
+
+## D8. Small protocol additions in phase 2 (14 Dec 2026)
+
+Compared with the blueprint's message table (section 5.2):
+
+| Message | Added field | Why |
+| --- | --- | --- |
+| HELLO | `discovering` | So a node that is still looking for the cluster is not picked as leader |
+| DISCOVER_REPLY | `view_id`; `members` always includes the replier | The new node continues the view numbering, and can dial a replier that has no view yet |
+| HEARTBEAT_ACK | `view_id`, `view_leader` | The leader resends a view a member missed, and renumbers above a view made by an earlier leader |
+| GROUP_VIEW | member `status` is one of healthy, delayed, suspected, offline | The view shows the leader's judgment of every member, so every node shows the same picture |
+
+DISCOVER is also sent over TCP to every seed, so broadcast and seeds share one
+question and one answer. The leader sends HEARTBEAT to every connected peer,
+not only to members, so a node that just finished discovery learns who leads.
+UDP datagrams are plain JSON (one message each), checked exactly like TCP
+messages.
+
+## D9. Peer health is the leader's judgment (14 Dec 2026)
+
+Only the leader sends heartbeats, so only the leader hears from every member.
+It turns each member's silence into a status and puts it in the group view.
+Backups show those statuses, and judge only the leader themselves (that is the
+judgment that will start a Bully election in phase 3). Any status change is a
+view change, so it gets a new view number and goes to every member.
