@@ -28,20 +28,20 @@ We use no Raft, no Paxos and no library that already solves these problems.
 
 ## Current status
 
-**Phases 1 and 2 of 8 are done.** Right now the nodes find each other by UDP
+**Phases 1 to 3 of 8 are done.** Right now the nodes find each other by UDP
 broadcast (or through TCP seeds where broadcast is blocked), connect over our
-own TCP protocol, agree on a leader and a numbered group view, and send
-heartbeats that mark every peer healthy, delayed, suspected or offline.
-There is **no** Bully election yet: until phase 3 a simple stand-in rule makes
-the highest reachable rank the leader. There is no chat messaging, database or
-web page yet.
+own TCP protocol, elect a leader with the **Bully algorithm** (with epoch
+numbers), keep a numbered group view, and send heartbeats that mark every peer
+healthy, delayed, suspected or offline. When the leader is killed, a new one
+is elected in about 3 s (measured 20 of 20 times under 5 s). There is no chat
+messaging, database or web page yet.
 
 | Phase | What it builds | State |
 | --- | --- | --- |
 | 0 | Design and decisions | Done |
 | 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
-| 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested (74 tests in total)** |
-| 3 | Bully leader election | Not started |
+| 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested** |
+| 3 | Bully leader election, epochs, takeover after syncing | **Done and tested (98 tests in total)** |
 | 4 | Sequencer, reliable multicast, total order, SQLite storage | Not started |
 | 5 | Crash recovery and catch-up of missed messages | Not started |
 | 6 | React chat page and node dashboard | Not started |
@@ -50,7 +50,7 @@ web page yet.
 
 Every requirement and its status: [docs/progress.md](docs/progress.md).
 
-## How phases 1 and 2 work, in short
+## How phases 1 to 3 work, in short
 
 ```
  node-a (rank 1)          node-b (rank 2)          node-c (rank 3)
@@ -79,6 +79,15 @@ Every requirement and its status: [docs/progress.md](docs/progress.md).
 - **Heartbeats:** the leader sends HEARTBEAT every 500 ms and members answer.
   1 s of silence makes a peer `delayed`, 2 s `suspected`, a closed connection
   `offline`.
+- **Bully election (phase 3):** when the leader is silent for 2 s, a node
+  sends ELECTION to every node with a higher rank. A higher node that is alive
+  answers ANSWER and runs its own election. A node that hears no ANSWER within
+  1 s has won: it takes the next **epoch** number and sends COORDINATOR to
+  everyone. Messages from a leader with an older epoch are ignored, so a
+  leader that was frozen cannot interfere when it wakes up.
+- **Taking over after a restart:** a higher-rank node that comes back first
+  follows the current leader and gets in sync, and only then takes over by
+  Bully.
 
 ## Run it
 
@@ -94,11 +103,13 @@ python -m pip install -e ".[dev]"
 python scripts/start_cluster.py node-a node-b node-c   # Ctrl+C stops all three
 ```
 
-After about 3 seconds all three print the same `group view N` line with leader
-node-c. Then start `python scripts/start_node.py config/node-d.toml` in another
-terminal: it has no seeds and finds the others by UDP broadcast. One node per
-terminal, the seed-fallback, crash and freeze demos, logs and config fields:
-[docs/running.md](docs/running.md).
+After about 4 seconds node-c says `we are the leader, epoch 1` and all three
+print the same `group view N` line. Then start
+`python scripts/start_node.py config/node-d.toml` in another terminal: it has no
+seeds, finds the others by UDP broadcast, syncs, and takes over as leader with
+epoch 2. Press Ctrl+C in node-d and node-c leads again about 3 seconds later.
+One node per terminal, the seed-fallback, crash, freeze and rejoin demos, logs
+and config fields: [docs/running.md](docs/running.md).
 
 ## Test it
 
@@ -106,11 +117,13 @@ terminal, the seed-fallback, crash and freeze demos, logs and config fields:
 ruff check .            # lint
 ruff format --check .   # formatting
 mypy src                # type check
-pytest -v               # 74 automated tests, about 12 seconds
+pytest -v               # 98 automated tests, about 30 seconds
+
+python scripts/failover_trial.py --runs 20   # kill the leader 20 times, about 3 minutes
 ```
 
 GitHub runs the same four checks on every pull request. What each test checks,
-plus eight manual checks to do before a demo: [docs/testing.md](docs/testing.md).
+plus ten manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 
 ## Project layout
 
@@ -120,12 +133,12 @@ plus eight manual checks to do before a demo: [docs/testing.md](docs/testing.md)
 | `src/dchat/protocol/` | Framing (4-byte length + JSON), message format, validation |
 | `src/dchat/network/` | Our TCP server, outgoing connections with reconnect, HELLO checks, UDP discovery |
 | `src/dchat/discovery/` | The group view (numbered member list) |
-| `src/dchat/election/` | Heartbeat failure detector, stand-in leader rule (Bully comes in phase 3) |
-| `src/dchat/node/` | Config loading, clock, node manager (event queue; discovering, leader and backup roles) |
+| `src/dchat/election/` | Heartbeat failure detector, Bully election with epochs (`bully.py`) |
+| `src/dchat/node/` | Config loading, clock, node manager (event queue; the six node states) |
 | `src/dchat/monitoring/` | Console logs, JSON log files, event list |
-| `scripts/` | Start one node, or several nodes at once |
+| `scripts/` | Start one node or several at once; time leader failover (`failover_trial.py`) |
 | `tests/` | `unit/`, `election/`, `network/` and `failure/` tests |
-| `docs/` | Guides, progress and design decisions |
+| `docs/` | Guides, progress, design decisions, and test evidence (`docs/evidence/`) |
 
 ## Documentation
 
