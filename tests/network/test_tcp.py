@@ -83,8 +83,9 @@ async def test_messages_arrive_in_order(nodes: list[NodeManager], tmp_path: Path
             MessageType.ACK, cluster="distributed-chat", sender="node-a", epoch=0, payload={"n": n}
         )
         assert a.conns.send("node-b", env)
-    await wait_until(lambda: len(seen) == 50)
-    assert [r.envelope.payload["n"] for r in seen] == list(range(50))
+    acks = lambda: [r for r in seen if r.envelope.type is MessageType.ACK]  # noqa: E731
+    await wait_until(lambda: len(acks()) == 50)
+    assert [r.envelope.payload["n"] for r in acks()] == list(range(50))
 
 
 @pytest.mark.parametrize(

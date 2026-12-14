@@ -28,16 +28,19 @@ We use no Raft, no Paxos and no library that already solves these problems.
 
 ## Current status
 
-**Phase 1 of 8 is done.** Right now the nodes start, connect to each other
-over our own TCP protocol, greet each other with a HELLO message, and
-reconnect when a node restarts. There is **no** leader election, chat
-messaging, database or web page yet.
+**Phases 1 and 2 of 8 are done.** Right now the nodes find each other by UDP
+broadcast (or through TCP seeds where broadcast is blocked), connect over our
+own TCP protocol, agree on a leader and a numbered group view, and send
+heartbeats that mark every peer healthy, delayed, suspected or offline.
+There is **no** Bully election yet: until phase 3 a simple stand-in rule makes
+the highest reachable rank the leader. There is no chat messaging, database or
+web page yet.
 
 | Phase | What it builds | State |
 | --- | --- | --- |
 | 0 | Design and decisions | Done |
-| 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested (46 tests)** |
-| 2 | UDP discovery, group view, heartbeats, failure detection | Not started |
+| 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
+| 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested (74 tests in total)** |
 | 3 | Bully leader election | Not started |
 | 4 | Sequencer, reliable multicast, total order, SQLite storage | Not started |
 | 5 | Crash recovery and catch-up of missed messages | Not started |
@@ -47,7 +50,7 @@ messaging, database or web page yet.
 
 Every requirement and its status: [docs/progress.md](docs/progress.md).
 
-## How phase 1 works, in short
+## How phases 1 and 2 work, in short
 
 ```
  node-a (rank 1)          node-b (rank 2)          node-c (rank 3)
@@ -67,6 +70,15 @@ Every requirement and its status: [docs/progress.md](docs/progress.md).
   0.4 s and so on, at most 2 s between tries.
 - Inside a node, network code only puts events on one queue, and the node
   handles them one at a time. That way there are no race conditions.
+- **Discovery (phase 2):** a starting node broadcasts DISCOVER on UDP port 9100
+  and also asks its TCP seeds. Every node that hears it answers with the
+  current member list, so the new node learns everyone's address.
+- **Group view:** the leader keeps a numbered member list and sends it to all
+  nodes on every change, so all nodes show the same view number. A crashed
+  node stays in the list as `offline`.
+- **Heartbeats:** the leader sends HEARTBEAT every 500 ms and members answer.
+  1 s of silence makes a peer `delayed`, 2 s `suspected`, a closed connection
+  `offline`.
 
 ## Run it
 
@@ -82,8 +94,10 @@ python -m pip install -e ".[dev]"
 python scripts/start_cluster.py node-a node-b node-c   # Ctrl+C stops all three
 ```
 
-Each node prints `HELLO accepted from ...` for the other two. To run one node
-per terminal, the crash-and-reconnect demo, logs and config fields, see
+After about 3 seconds all three print the same `group view N` line with leader
+node-c. Then start `python scripts/start_node.py config/node-d.toml` in another
+terminal: it has no seeds and finds the others by UDP broadcast. One node per
+terminal, the seed-fallback, crash and freeze demos, logs and config fields:
 [docs/running.md](docs/running.md).
 
 ## Test it
@@ -92,11 +106,11 @@ per terminal, the crash-and-reconnect demo, logs and config fields, see
 ruff check .            # lint
 ruff format --check .   # formatting
 mypy src                # type check
-pytest -v               # 46 automated tests, about one second
+pytest -v               # 74 automated tests, about 12 seconds
 ```
 
 GitHub runs the same four checks on every pull request. What each test checks,
-plus four manual checks to do before a demo: [docs/testing.md](docs/testing.md).
+plus eight manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 
 ## Project layout
 
@@ -104,11 +118,13 @@ plus four manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 | --- | --- |
 | `config/` | One TOML file per node (node-a to node-d) |
 | `src/dchat/protocol/` | Framing (4-byte length + JSON), message format, validation |
-| `src/dchat/network/` | Our TCP server, outgoing connections with reconnect, HELLO checks |
-| `src/dchat/node/` | Config loading, clock, node manager (start, event queue, stop) |
+| `src/dchat/network/` | Our TCP server, outgoing connections with reconnect, HELLO checks, UDP discovery |
+| `src/dchat/discovery/` | The group view (numbered member list) |
+| `src/dchat/election/` | Heartbeat failure detector, stand-in leader rule (Bully comes in phase 3) |
+| `src/dchat/node/` | Config loading, clock, node manager (event queue; discovering, leader and backup roles) |
 | `src/dchat/monitoring/` | Console logs, JSON log files, event list |
 | `scripts/` | Start one node, or several nodes at once |
-| `tests/` | `unit/`, `network/` and `failure/` tests |
+| `tests/` | `unit/`, `election/`, `network/` and `failure/` tests |
 | `docs/` | Guides, progress and design decisions |
 
 ## Documentation
