@@ -5,7 +5,8 @@ Pydantic checks the shape; anything that does not fit is dropped and logged.
 
 Each payload model is added in the phase that first uses it: HELLO in
 phase 1; DISCOVER, DISCOVER_REPLY, JOIN_REQUEST, GROUP_VIEW, HEARTBEAT and
-HEARTBEAT_ACK in phase 2 (see docs/progress.md).
+HEARTBEAT_ACK in phase 2; ELECTION, ANSWER and COORDINATOR in phase 3 (see
+docs/progress.md).
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ class HelloPayload(BaseModel):
     uuid: str = Field(min_length=1, max_length=64)
     tcp_addr: str = Field(min_length=3, max_length=128)  # "host:port"
     api_port: int = Field(ge=0, le=65535)
-    discovering: bool = False  # phase 2: "I am still looking for the cluster, do not follow me"
+    discovering: bool = False  # "I am still looking for the cluster" (shown for information)
 
 
 # -- phase 2: discovery, group view, heartbeats -------------------------------------------------
@@ -146,6 +147,7 @@ class HeartbeatPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     view_id: int = Field(ge=0)
+    rank: int = Field(ge=1)  # phase 3: the leader's rank, so an unexpected HEARTBEAT is a claim
     committed_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
 
 
@@ -159,6 +161,34 @@ class HeartbeatAckPayload(BaseModel):
     stored_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
 
 
+# -- phase 3: Bully election (lecture 12) -------------------------------------------------------
+# The epoch of a leader travels in the envelope (``Envelope.epoch``), not in the payload.
+
+
+class ElectionPayload(BaseModel):
+    """ELECTION: "I think the leader is gone; is anyone higher alive?" Sent to higher ranks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rank: int = Field(ge=1)
+
+
+class AnswerPayload(BaseModel):
+    """ANSWER: "I am alive and higher than you; I take over." Sent back to the asker."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rank: int = Field(ge=1)
+
+
+class CoordinatorPayload(BaseModel):
+    """COORDINATOR: "I am the leader." The sender is the leader; the envelope's epoch is new."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rank: int = Field(ge=1)
+
+
 # The payload model for each type that has one so far.
 PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.HELLO: HelloPayload,
@@ -168,6 +198,9 @@ PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.GROUP_VIEW: GroupViewPayload,
     MessageType.HEARTBEAT: HeartbeatPayload,
     MessageType.HEARTBEAT_ACK: HeartbeatAckPayload,
+    MessageType.ELECTION: ElectionPayload,
+    MessageType.ANSWER: AnswerPayload,
+    MessageType.COORDINATOR: CoordinatorPayload,
 }
 
 

@@ -31,4 +31,6 @@ backoff_max_ms = 2000          # reconnect delay never grows above this
 discover_ms = 3000             # a starting node waits this long for DISCOVER answers
 heartbeat_ms = 500             # the leader sends HEARTBEAT this often
 delayed_ms = 1000              # a peer silent this long is "delayed" (yellow)
-leader_timeout_ms = 2000       # a peer silent this long is "suspected" (red)
+leader_timeout_ms = 2000       # a peer silent this long is "suspected" (red); a silent leader starts an election
+election_answer_ms = 1000      # Bully: wait this long for an ANSWER from a higher rank
+coordinator_wait_ms = 3000     # Bully: after an ANSWER, wait this long for COORDINATOR

@@ -15,7 +15,7 @@ Status         Rule (default time-outs)            Dashboard
 
 A suspicion is not proof of a crash: the peer may just be slow, or the network
 may be losing packets (lecture 14). That is why there are two steps before
-``suspected``. From phase 3 on, a backup that suspects its leader starts a
+``suspected``. A backup whose leader is silent for 2 s starts a
 Bully election.
 
 The detector takes the time as an argument, so tests can use a fake clock.

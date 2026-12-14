@@ -1,1 +1,1 @@
-"""Failure detection now; the Bully election joins in phase 3 (requirements R6, R7)."""
+"""Failure detection (R6) and the Bully election with epochs (R7, R8, R9)."""

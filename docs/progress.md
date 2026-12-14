@@ -10,7 +10,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | 0 | 1 | Design docs and decisions | Blueprint agreed; `docs/decisions.md` added in phase 1 |
 | 1 | 2 | Skeleton, config, framing, TCP layer with HELLO, readable logs, CI | TESTED |
 | 2 | 3 | UDP discovery with seed fallback, group view, heartbeats, peer health | TESTED |
-| 3 | 4 | Bully election, epochs, rejoin takeover | NOT STARTED |
+| 3 | 4 | Bully election, epochs, rejoin takeover | TESTED |
 | 4 | 5 | Sequencer, reliable multicast, hold-back queue, majority commit, SQLite | NOT STARTED |
 | 5 | 6 | New-leader state collection, SYNC catch-up, minority rule, failure script | NOT STARTED |
 | 6 | 7 | React chat and dashboard, browser failover | NOT STARTED |
@@ -35,9 +35,15 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | R5 | Group view with view number, kept by the leader | TESTED | `tests/unit/test_group_view.py`, `tests/network/test_discovery.py` |
 | R6 | Heartbeats every 500 ms; healthy, delayed, suspected, offline | TESTED | `tests/election/test_heartbeat.py`, `tests/network/test_discovery.py` |
 
-R7 to R21, R23, R24 and R26 are NOT STARTED. In particular, R7 (Bully
-election) is not built: the leader is chosen by a stand-in rule until phase 3
-(see decisions.md D7).
+## Requirements touched in phase 3
+
+| ID | Requirement | Status | Test |
+| --- | --- | --- | --- |
+| R7 | Bully: ELECTION, ANSWER, COORDINATOR, time-outs | TESTED on one machine (two laptops: phase 7) | `tests/election/test_bully.py`, `tests/failure/test_leader_takeover.py` |
+| R8 | Higher-rank node takes over on rejoin, after syncing | TESTED ("syncing" = in the leader's view and epoch; chat history catch-up joins this step in phase 5) | `tests/election/test_bully_rejoin.py` |
+| R9 | Epochs; messages from older epochs ignored | TESTED (epoch kept in memory; saved in SQLite from phase 4) | `tests/election/test_epochs.py` |
+
+R10 to R21, R23, R24 and R26 are NOT STARTED.
 
 ## Phase 1 report
 
@@ -126,3 +132,84 @@ checks M1 to M4).
    of a crash (the frozen-node demo).
 5. Why crashed members stay in the view (the majority must not shrink by itself).
 6. What the stand-in leader rule is, and what Bully in phase 3 adds.
+
+## Phase 3 report
+
+**Acceptance checklist (blueprint, PR 4):**
+
+- [x] Killing the leader gives a new Bully leader within 5 s in 20 of 20 runs.
+  `python scripts/failover_trial.py --runs 20` on 14 Dec 2026: 20 of 20 runs,
+  node-b (the highest rank still alive) every time, 2.98 s to 3.05 s, mean
+  2.99 s ([evidence/phase3-failover-20-runs.txt](evidence/phase3-failover-20-runs.txt)).
+  CI runs the same check once (`tests/failure/test_leader_takeover.py`).
+- [x] A restarted higher-rank node takes over only after syncing
+  (`tests/election/test_bully_rejoin.py` checks the order: follow, in sync,
+  then leader; manual check M9).
+- [x] Old-epoch messages are ignored (`tests/election/test_epochs.py`, manual check M8).
+- [x] CI green: ruff, mypy, 98 tests. The full suite passed 5 times in a row
+  before merging.
+
+**What was built:**
+
+- `election/bully.py`: the Bully algorithm of lecture 12 in one class with no
+  sockets: ELECTION to every higher rank, ANSWER, a 1 s ANSWER time-out, a 3 s
+  COORDINATOR time-out, the winner's COORDINATOR, and epoch numbers compared
+  as `(epoch, rank)`.
+- `node/node_manager.py`: the six node states of blueprint section 6
+  (discovering, syncing, backup, electing, waiting, leader), worked out in one
+  `role` property. An election starts when the leader is silent for 2 s, when
+  discovery finds no leader, and when a node has synced with a lower-ranked
+  leader. COORDINATOR, HEARTBEAT and GROUP_VIEW from an older epoch are
+  dropped and logged once.
+- Messages: ELECTION, ANSWER and COORDINATOR payloads (each carries the
+  sender's rank); HEARTBEAT now carries the leader's rank too.
+- Config: `election_answer_ms` (1000) and `coordinator_wait_ms` (3000).
+- `scripts/failover_trial.py`: kills the leader N times and times the failover.
+- The stand-in leader rule (`election/leader_rule.py`, decisions.md D7) is deleted.
+
+**Bugs found by testing and fixed before merging** (decisions.md D10):
+
+1. The first 20-run trial had one run where node-a won although node-b was
+   alive, because node-a still had node-b on a "still discovering" list from
+   start-up and sent it no ELECTION. The list is gone, and a lower rank's
+   COORDINATOR can no longer stop a higher node's running election.
+2. The manual demo showed a takeover election ignoring the old leader's
+   HEARTBEATs, so the leader marked the node `delayed`. Fixed.
+3. The freeze demo showed a stale ELECTION making a still-syncing node start
+   its takeover too early. A syncing node now only answers.
+
+**Known limits, on purpose for now:**
+
+- Bully's known weakness (lecture 12): during a network split each side
+  elects its own leader. Epochs make the newer leader win after the split
+  heals, but nothing stops both sides from acting during the split. The
+  majority rule that stops the small side from delivering messages comes with
+  the messages themselves in phases 4 and 5.
+- "In sync" means only "same epoch, and in the leader's group view", because
+  there is no chat history yet. Phase 5 adds the history catch-up to the same
+  step.
+- The epoch is kept in memory. A restarted node learns the current epoch from
+  the cluster before it can win (decisions.md D11); saving it comes with
+  SQLite in phase 4.
+- Nodes must have different ranks; two nodes with the same rank are not
+  detected.
+- Start-up still waits the full 3 s of discovery when nobody is running yet,
+  so the first leader appears after about 4 s.
+- Only tried on one machine; two laptops come in phase 7.
+
+**What every member should be able to explain:**
+
+1. The three Bully messages and the two time-outs (1 s for ANSWER, 3 s for
+   COORDINATOR), and why the highest rank alive always wins
+   (`election/bully.py`, top of the file).
+2. Why a failover takes about 3 s: 2 s until the leader is suspected, plus 1 s
+   in which nobody higher answers.
+3. What an epoch is, why a new leader takes "highest seen + 1", why we compare
+   `(epoch, rank)`, and which messages are dropped when their epoch is old.
+4. Why a returning higher node first follows the current leader and syncs, and
+   only then takes over (it must not lead with an old history), and where that
+   happens in the code (`_sync_tick` in `node/node_manager.py`).
+5. Why only COORDINATOR ends a running election, not HEARTBEAT, and why a
+   lower rank's COORDINATOR cannot stop it.
+6. What Bully cannot do: a network split gives two leaders. What we will add
+   against it in phases 4 and 5 (majority acknowledgement).

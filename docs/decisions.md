@@ -57,7 +57,10 @@ heartbeats, and so on (see docs/progress.md).
 `python -m pip install -e ".[dev]"` works on every laptop with no extra tool.
 The `demo` branch used uv, which is one more tool for every member to learn.
 
-## D7. A stand-in leader rule until Bully (14 Dec 2026)
+## D7. A stand-in leader rule until Bully (14 Dec 2026; replaced in phase 3)
+
+**Replaced on 14 Dec 2026 by the Bully election (D10).** `election/leader_rule.py`
+is deleted. The text below explains what phase 2 did.
 
 The group view and the heartbeats need a leader, but the Bully election is
 phase 3. Until then each node decides on its own: the leader is the highest
@@ -95,3 +98,87 @@ It turns each member's silence into a status and puts it in the group view.
 Backups show those statuses, and judge only the leader themselves (that is the
 judgment that will start a Bully election in phase 3). Any status change is a
 view change, so it gets a new view number and goes to every member.
+
+## D10. Bully election as one small class with no sockets (14 Dec 2026)
+
+`election/bully.py` holds the whole algorithm of lecture 12: ELECTION to every
+higher rank, ANSWER back, a 1 s wait for an ANSWER, a 3 s wait for
+COORDINATOR, and the winner's COORDINATOR. It gets a `send` function, a
+`peers` function and the time from the node manager, and touches no socket or
+clock. So the tests run whole elections on an in-memory network
+(`tests/support/fake_bully_net.py`) with a fake clock, and the same class runs
+in the real node.
+
+When an election starts (blueprint section 6):
+
+- a backup or syncing node has heard nothing from its leader for 2 s
+  (`leader_timeout_ms`; any message counts, not only HEARTBEAT);
+- discovery finished and nobody named a leader;
+- a node has just synced with a leader of lower rank (D12).
+
+Rules we added, each because a test or a trial showed it was needed:
+
+- **A live leader that gets ELECTION** answers ANSWER and sends COORDINATOR
+  again to the asker, so no new epoch is created (blueprint section 6, Leader row).
+- **Only COORDINATOR ends a running election, not a HEARTBEAT.** The lecture's
+  election always runs to the end. If a HEARTBEAT ended it, a higher node that
+  started a takeover election would stop as soon as the old leader's next
+  heartbeat came in.
+- **A lower rank's COORDINATOR does not stop our running election.** The
+  20-run failover trial found one run where node-a won alone (it had not sent
+  ELECTION to node-b) and its COORDINATOR stopped node-b's election. Now node-b
+  ignores it, wins with an epoch above the one it just saw, and node-a follows.
+- **ELECTION goes to every connected higher rank,** including one that is
+  still discovering. A discovering node is alive, so it answers ANSWER, and
+  when its discovery ends it either follows the leader it found or holds its
+  own election. In phase 2 we kept a list of "still discovering" peers, but a
+  peer could stay on that list forever (that was the cause of the run above),
+  so it is gone. The HELLO field `discovering` is still sent, for information.
+- **A syncing node answers ELECTION but does not start its own election.**
+  The freeze demo showed a stale ELECTION (sent while the node was frozen)
+  making it start its takeover before it was in sync. If its leader really is
+  gone, its own 2 s leader time-out starts the election instead.
+
+## D11. Epochs are compared together with the leader's rank (14 Dec 2026)
+
+A winner takes the highest epoch it has ever seen plus one, and every message
+carries the sender's epoch in its envelope. Two leaders cut off from each
+other can still pick the same number, so "newer" means a higher pair
+`(epoch, leader rank)`, as the blueprint says in section 7.2. The epoch
+decides; the rank only breaks a tie.
+
+What is checked against the epoch (R9):
+
+| Message | Older than the leader we follow | Newer |
+| --- | --- | --- |
+| COORDINATOR | ignored, logged `old epoch` | we follow the sender |
+| HEARTBEAT | ignored, logged `old epoch` | we follow the sender (we missed its COORDINATOR) |
+| GROUP_VIEW | ignored, logged `old epoch` | only accepted from our leader in our epoch |
+| HEARTBEAT_ACK (to a leader) | ignored | — |
+
+The "old epoch" warning is logged once per old leader and epoch, so a deposed
+leader that keeps sending does not flood the log; `old_epoch_ignored` counts
+every dropped message. HEARTBEAT now also carries the leader's `rank`, so an
+unexpected HEARTBEAT can be judged like a COORDINATOR. COORDINATOR carries only
+`rank`: the leader is the sender and the new epoch is the envelope's epoch.
+
+**Known limit:** the epoch is kept in memory only. A restarted node starts at
+0 and learns the current epoch from DISCOVER_REPLY, COORDINATOR or HEARTBEAT
+before it can win, so it always picks a newer one in a connected cluster.
+Saving the epoch in SQLite comes with the database in phase 4.
+
+## D12. "Take over only after syncing" in phase 3 means: be in the leader's view (14 Dec 2026)
+
+A node that follows a leader of lower rank (it restarted, it joined late, or
+it was a deposed leader) is in state `syncing`. It sends JOIN_REQUEST until the
+leader's GROUP_VIEW of the current epoch includes it. Then it is in sync and
+starts an election, which it wins because it outranks the leader. It never
+starts that takeover election before.
+
+There is no chat history yet, so in phase 3 being in sync only means "same
+epoch, same view". Phase 5 adds catching up on missed messages to the same
+`syncing` step, so the takeover will then also wait for the history.
+
+The node's `role` is now worked out in one place from four facts (still
+discovering? election phase? are we the leader? are we in sync?), so the six
+states of the blueprint can never disagree with each other.

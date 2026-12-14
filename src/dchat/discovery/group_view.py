@@ -33,9 +33,13 @@ class GroupView:
     def sorted_members(self) -> list[MemberInfo]:
         return sorted(self.members.values(), key=lambda m: m.rank)
 
-    def accept(self, view: GroupViewPayload) -> bool:
-        """A member installs a view from its leader if it is newer than the one it has."""
-        if view.view_id <= self.view_id:
+    def accept(self, view: GroupViewPayload, *, force: bool = False) -> bool:
+        """A member installs a view from its leader if it is newer than the one it has.
+
+        ``force`` installs it anyway: the first view from a new leader's epoch
+        replaces whatever an older leader told us, even if its number is lower.
+        """
+        if view.view_id <= self.view_id and not force:
             return False
         self.view_id = view.view_id
         self.leader_id = view.leader_id
