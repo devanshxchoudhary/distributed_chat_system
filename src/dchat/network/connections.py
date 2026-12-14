@@ -136,6 +136,15 @@ class Connections:
     def up_peers(self) -> list[str]:
         return sorted(nid for nid, p in self.peers.items() if p.up)
 
+    def is_up(self, node_id: str) -> bool:
+        """True while the peer's own connection to us is open (it is running and reachable)."""
+        peer = self.peers.get(node_id)
+        return peer is not None and peer.up
+
+    def up_ranks(self) -> dict[str, int]:
+        """node_id -> rank for every peer whose connection to us is open."""
+        return {nid: p.hello.rank for nid, p in self.peers.items() if p.up}
+
     # -- inbound ----------------------------------------------------------------------------
     def check_hello(self, env: Envelope, hello: HelloPayload) -> str | None:
         """Return None to accept this HELLO, or a short reason to refuse it."""
