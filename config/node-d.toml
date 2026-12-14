@@ -9,19 +9,26 @@ rank = 4                       # Bully priority: the highest reachable rank wins
 bind_host = "0.0.0.0"          # listen on every network interface
 advertise_host = "127.0.0.1"   # the address other nodes use to reach us (never 0.0.0.0)
 tcp_port = 9004                # server-to-server TCP (our own protocol)
-udp_port = 9100                # discovery broadcast port, the same on every node (phase 2)
+udp_port = 9100                # discovery port, the same on every node
+udp_discovery = true           # false = never broadcast DISCOVER; use the seeds only
+broadcast_addr = "255.255.255.255"  # or your LAN's broadcast address, e.g. "192.168.1.255"
 api_port = 8004                # browser HTTP and WebSocket port (phase 6)
 
 db_path = "data/node-d.db"
 log_dir = "data/logs"
 
-# TCP seeds: peers we dial at start-up. In phase 2 these become the fallback
-# for when UDP broadcast is blocked (for example on eduroam).
-seeds = ["127.0.0.1:9001", "127.0.0.1:9002", "127.0.0.1:9003"]
+# TCP seeds: peers we also ask at start-up. They are the fallback for networks
+# that block UDP broadcast (for example eduroam).
+# node-d has no seeds on purpose: it is the "late joiner" that finds the
+# cluster by UDP broadcast alone. To try the seed fallback instead, run
+#   python scripts/start_node.py config/node-d.toml --no-broadcast --seed 127.0.0.1:9001
+seeds = []
 
 [timeouts]
 connect_ms = 3000              # give up on one TCP connect attempt after this
 backoff_start_ms = 100         # first reconnect delay
 backoff_max_ms = 2000          # reconnect delay never grows above this
-heartbeat_ms = 500             # phase 2
-leader_timeout_ms = 2000       # phase 2
+discover_ms = 3000             # a starting node waits this long for DISCOVER answers
+heartbeat_ms = 500             # the leader sends HEARTBEAT this often
+delayed_ms = 1000              # a peer silent this long is "delayed" (yellow)
+leader_timeout_ms = 2000       # a peer silent this long is "suspected" (red)

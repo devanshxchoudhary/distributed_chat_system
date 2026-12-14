@@ -38,6 +38,13 @@ def hello_payload(env: Envelope) -> HelloPayload:
     return HelloPayload.model_validate(env.payload)
 
 
+def payload_as[P: BaseModel](env: Envelope, model: type[P]) -> P:
+    """Return the payload of an already checked envelope as its model."""
+    if PAYLOAD_MODELS.get(env.type) is not model:
+        raise InvalidMessage(f"{env.type} does not carry a {model.__name__}")
+    return model.model_validate(env.payload)
+
+
 def _check_payload(model: type[BaseModel], payload: dict[str, Any]) -> None:
     try:
         model.model_validate(payload)

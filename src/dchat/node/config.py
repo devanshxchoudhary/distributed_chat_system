@@ -11,7 +11,14 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 _ID_PATTERN = r"^[A-Za-z0-9_.-]{1,40}$"
 
@@ -34,8 +41,16 @@ class Timeouts(BaseModel):
     connect_ms: int = Field(default=3000, ge=100)
     backoff_start_ms: int = Field(default=100, ge=10)
     backoff_max_ms: int = Field(default=2000, ge=10)
-    heartbeat_ms: int = Field(default=500, ge=50)
-    leader_timeout_ms: int = Field(default=2000, ge=100)
+    discover_ms: int = Field(default=3000, ge=100)  # how long a new node waits for answers
+    heartbeat_ms: int = Field(default=500, ge=50)  # leader sends HEARTBEAT this often
+    delayed_ms: int = Field(default=1000, ge=50)  # silence after which a peer is "delayed"
+    leader_timeout_ms: int = Field(default=2000, ge=100)  # ... and after which it is "suspected"
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Timeouts:
+        if not self.heartbeat_ms < self.delayed_ms < self.leader_timeout_ms:
+            raise ValueError("need heartbeat_ms < delayed_ms < leader_timeout_ms")
+        return self
 
 
 class NodeConfig(BaseModel):
@@ -47,7 +62,9 @@ class NodeConfig(BaseModel):
     bind_host: str = "0.0.0.0"
     advertise_host: str
     tcp_port: int = Field(ge=0, le=65535)  # 0 = any free port (tests only)
-    udp_port: int = Field(default=9100, ge=1, le=65535)
+    udp_port: int = Field(default=9100, ge=1, le=65535)  # the same on every node
+    udp_discovery: bool = True  # false = never broadcast; find the cluster through seeds only
+    broadcast_addr: str = "255.255.255.255"
     api_port: int = Field(default=0, ge=0, le=65535)
     db_path: str
     log_dir: str = "data/logs"
