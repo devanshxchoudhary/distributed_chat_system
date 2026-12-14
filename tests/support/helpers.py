@@ -49,6 +49,7 @@ def node_config(
             leader_timeout_ms=600,
             election_answer_ms=300,
             coordinator_wait_ms=900,
+            retransmit_ms=300,
         ),
     )
 
