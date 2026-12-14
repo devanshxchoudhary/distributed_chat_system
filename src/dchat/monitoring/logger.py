@@ -72,6 +72,7 @@ class JsonFormatter(logging.Formatter):
             "role": getattr(record, "role", None),
             "epoch": getattr(record, "epoch", None),
             "event": getattr(record, "event", None),
+            "peer": getattr(record, "peer", None),
             "msg": record.getMessage(),
         }
         return json.dumps(data, ensure_ascii=False)
