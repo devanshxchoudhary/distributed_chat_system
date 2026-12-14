@@ -78,14 +78,15 @@ async def test_messages_arrive_in_order(nodes: list[NodeManager], tmp_path: Path
     a = await start(nodes, NodeManager(node_config("node-a", 1, tmp_path, seeds=(b.tcp_addr,))))
     await wait_until(lambda: "node-b" in a.conns.up_peers() or "node-a" in b.conns.up_peers())
     await wait_until(lambda: "node-b" in a.conns.peers)
-    for n in range(50):
+    for n in range(1, 51):
+        payload = {"seq": n, "stored_seq": 0}
         env = make_envelope(
-            MessageType.ACK, cluster="distributed-chat", sender="node-a", epoch=0, payload={"n": n}
+            MessageType.ACK, cluster="distributed-chat", sender="node-a", epoch=0, payload=payload
         )
         assert a.conns.send("node-b", env)
     acks = lambda: [r for r in seen if r.envelope.type is MessageType.ACK]  # noqa: E731
     await wait_until(lambda: len(acks()) == 50)
-    assert [r.envelope.payload["n"] for r in acks()] == list(range(50))
+    assert [r.envelope.payload["seq"] for r in acks()] == list(range(1, 51))
 
 
 @pytest.mark.parametrize(
@@ -133,8 +134,13 @@ async def test_bad_frame_after_hello_is_dropped_and_reading_continues(
     b = await start(nodes, NodeManager(node_config("node-b", 2, tmp_path)))
     seen = received(b)
     _, writer = await asyncio.open_connection("127.0.0.1", b.tcp_port)
-    good = make_envelope(MessageType.ACK, cluster="distributed-chat", sender="node-x", epoch=0)
-    spoofed = make_envelope(MessageType.ACK, cluster="distributed-chat", sender="node-z", epoch=0)
+    ack = {"seq": 1, "stored_seq": 1}
+    good = make_envelope(
+        MessageType.ACK, cluster="distributed-chat", sender="node-x", epoch=0, payload=ack
+    )
+    spoofed = make_envelope(
+        MessageType.ACK, cluster="distributed-chat", sender="node-z", epoch=0, payload=ack
+    )
     writer.write(
         raw_hello()
         + HEADER.pack(5) + b"oops!"  # not JSON
