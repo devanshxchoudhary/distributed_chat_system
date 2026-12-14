@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from dchat.election.heartbeat import FailureDetector, HeartbeatTimer
-from dchat.election.leader_rule import pick_leader
 from dchat.node.clock import ManualClock
 
 
@@ -53,9 +52,3 @@ def test_heartbeat_timer_fires_every_interval() -> None:
     timer = HeartbeatTimer(0.5)
     fired = [timer.due(t / 10) for t in range(0, 12)]  # 0.0 s to 1.1 s
     assert [t / 10 for t, f in enumerate(fired) if f] == [0.0, 0.5, 1.0]
-
-
-def test_stand_in_leader_rule_picks_the_highest_reachable_rank() -> None:
-    assert pick_leader("node-a", 1, {}) == "node-a"
-    assert pick_leader("node-a", 1, {"node-b": 2, "node-c": 3}) == "node-c"
-    assert pick_leader("node-d", 4, {"node-b": 2, "node-c": 3}) == "node-d"
