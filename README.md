@@ -41,7 +41,7 @@ messaging, database or web page yet.
 | 0 | Design and decisions | Done |
 | 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
 | 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested** |
-| 3 | Bully leader election, epochs, takeover after syncing | **Done and tested (98 tests in total)** |
+| 3 | Bully leader election, epochs, takeover after syncing | **Done and tested** |
 | 4 | Sequencer, reliable multicast, total order, SQLite storage | Not started |
 | 5 | Crash recovery and catch-up of missed messages | Not started |
 | 6 | React chat page and node dashboard | Not started |
