@@ -38,6 +38,10 @@ R4 to R21, R23, R24 and R26 are NOT STARTED.
 - [x] 3 node processes exchange HELLO
 - [x] CI green
 
+**How to check it yourself:** [running.md](running.md) (start nodes, crash and
+reconnect demo) and [testing.md](testing.md) (46 automated tests and manual
+checks M1 to M4).
+
 **Known limits, on purpose for now:**
 
 - A node gets a new uuid at every start. It is saved in SQLite from phase 4.
