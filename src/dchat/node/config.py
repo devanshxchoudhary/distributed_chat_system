@@ -45,6 +45,8 @@ class Timeouts(BaseModel):
     heartbeat_ms: int = Field(default=500, ge=50)  # leader sends HEARTBEAT this often
     delayed_ms: int = Field(default=1000, ge=50)  # silence after which a peer is "delayed"
     leader_timeout_ms: int = Field(default=2000, ge=100)  # ... and after which it is "suspected"
+    election_answer_ms: int = Field(default=1000, ge=50)  # Bully: wait this long for an ANSWER
+    coordinator_wait_ms: int = Field(default=3000, ge=50)  # ... then this long for COORDINATOR
 
     @model_validator(mode="after")
     def _ordered(self) -> Timeouts:
