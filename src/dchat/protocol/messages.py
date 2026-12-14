@@ -3,15 +3,16 @@
 Every TCP frame carries one ``Envelope``. The ``payload`` depends on ``type``.
 Pydantic checks the shape; anything that does not fit is dropped and logged.
 
-Only the HELLO payload is checked in phase 1. The other payload models are
-added in the phase that first uses them (see docs/progress.md).
+Each payload model is added in the phase that first uses it: HELLO in
+phase 1; DISCOVER, DISCOVER_REPLY, JOIN_REQUEST, GROUP_VIEW, HEARTBEAT and
+HEARTBEAT_ACK in phase 2 (see docs/progress.md).
 """
 
 from __future__ import annotations
 
 import uuid
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -67,11 +68,106 @@ class HelloPayload(BaseModel):
     uuid: str = Field(min_length=1, max_length=64)
     tcp_addr: str = Field(min_length=3, max_length=128)  # "host:port"
     api_port: int = Field(ge=0, le=65535)
+    discovering: bool = False  # phase 2: "I am still looking for the cluster, do not follow me"
+
+
+# -- phase 2: discovery, group view, heartbeats -------------------------------------------------
+
+# How healthy a member looks (blueprint section 6, "peer health").
+PeerStatus = Literal["healthy", "delayed", "suspected", "offline"]
+
+
+class MemberInfo(BaseModel):
+    """One member of the group view: who it is, where to reach it, and how it looks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    node_id: str = Field(min_length=1, max_length=40)
+    rank: int = Field(ge=1)
+    uuid: str = Field(min_length=1, max_length=64)
+    tcp_addr: str = Field(min_length=3, max_length=128)
+    api_port: int = Field(ge=0, le=65535)
+    status: PeerStatus = "healthy"
+
+
+class DiscoverPayload(BaseModel):
+    """DISCOVER: "I am new, who is out there?" Sent by UDP broadcast or to a TCP seed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    node_id: str = Field(min_length=1, max_length=40)
+    rank: int = Field(ge=1)
+    uuid: str = Field(min_length=1, max_length=64)
+    tcp_addr: str = Field(min_length=3, max_length=128)
+    api_port: int = Field(ge=0, le=65535)
+
+
+class DiscoverReplyPayload(BaseModel):
+    """DISCOVER_REPLY: the answer, with the replier's latest group view.
+
+    ``members`` always contains the replier itself, so the new node can dial it
+    even when the replier has no view yet.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    leader_id: str | None = None
+    leader_addr: str | None = None
+    view_id: int = Field(default=0, ge=0)
+    members: list[MemberInfo] = Field(max_length=64)
+
+
+class JoinRequestPayload(BaseModel):
+    """JOIN_REQUEST: "please put me into the group view". Sent to the leader."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    node_id: str = Field(min_length=1, max_length=40)
+    rank: int = Field(ge=1)
+    uuid: str = Field(min_length=1, max_length=64)
+    tcp_addr: str = Field(min_length=3, max_length=128)
+    api_port: int = Field(ge=0, le=65535)
+    last_seq: int = Field(default=0, ge=0)  # used from phase 4 (catch-up); always 0 now
+
+
+class GroupViewPayload(BaseModel):
+    """GROUP_VIEW: the leader's member list. A new view gets a higher view_id."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    view_id: int = Field(ge=1)
+    leader_id: str = Field(min_length=1, max_length=40)
+    members: list[MemberInfo] = Field(min_length=1, max_length=64)
+
+
+class HeartbeatPayload(BaseModel):
+    """HEARTBEAT: the leader is alive. Sent to every member every 500 ms."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    view_id: int = Field(ge=0)
+    committed_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
+
+
+class HeartbeatAckPayload(BaseModel):
+    """HEARTBEAT_ACK: the member is alive, and which view it has."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    view_id: int = Field(ge=0)  # lets the leader resend a view the member missed
+    view_leader: str | None = None  # who made that view (two leaders may reuse a number)
+    stored_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
 
 
 # The payload model for each type that has one so far.
 PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.HELLO: HelloPayload,
+    MessageType.DISCOVER: DiscoverPayload,
+    MessageType.DISCOVER_REPLY: DiscoverReplyPayload,
+    MessageType.JOIN_REQUEST: JoinRequestPayload,
+    MessageType.GROUP_VIEW: GroupViewPayload,
+    MessageType.HEARTBEAT: HeartbeatPayload,
+    MessageType.HEARTBEAT_ACK: HeartbeatAckPayload,
 }
 
 
