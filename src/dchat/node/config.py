@@ -47,6 +47,7 @@ class Timeouts(BaseModel):
     leader_timeout_ms: int = Field(default=2000, ge=100)  # ... and after which it is "suspected"
     election_answer_ms: int = Field(default=1000, ge=50)  # Bully: wait this long for an ANSWER
     coordinator_wait_ms: int = Field(default=3000, ge=50)  # ... then this long for COORDINATOR
+    retransmit_ms: int = Field(default=1000, ge=50)  # phase 4: resend a message unacked this long
 
     @model_validator(mode="after")
     def _ordered(self) -> Timeouts:

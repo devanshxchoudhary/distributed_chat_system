@@ -1,10 +1,15 @@
-"""Run one node: ``python -m dchat.node --config config/node-a.toml``."""
+"""Run one node: ``python -m dchat.node --config config/node-a.toml``.
+
+With ``--chat alice`` every line typed in the terminal is sent as a chat message
+from user "alice". This is the stand-in for the browser page of phase 6.
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import sys
+import threading
 
 from dchat.monitoring.logger import configure_logging
 from dchat.node.config import ConfigError, load_config, parse_config
@@ -26,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="HOST:PORT",
         help="use this seed instead of the config's seeds (repeat for several)",
     )
+    parser.add_argument(
+        "--chat",
+        metavar="USERNAME",
+        help="send every line typed in this terminal as a chat message from USERNAME",
+    )
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -41,10 +51,25 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     configure_logging(config.node_id, config.log_dir, args.log_level)
     try:
-        asyncio.run(NodeManager(config).run_forever())
+        asyncio.run(_run(NodeManager(config), args.chat))
     except KeyboardInterrupt:  # Windows: Ctrl+C arrives as an exception
         pass
     return 0
+
+
+async def _run(node: NodeManager, chat_user: str | None) -> None:
+    if chat_user:
+        loop = asyncio.get_running_loop()
+
+        def read_lines() -> None:
+            # A plain thread, because reading the terminal would block the event loop.
+            # Each line goes onto the node's event queue like any other event.
+            for line in sys.stdin:
+                if line.strip():
+                    loop.call_soon_threadsafe(node.submit, chat_user, line.strip())
+
+        threading.Thread(target=read_lines, name="chat-input", daemon=True).start()
+    await node.run_forever()
 
 
 if __name__ == "__main__":

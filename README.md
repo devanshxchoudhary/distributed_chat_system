@@ -28,21 +28,32 @@ We use no Raft, no Paxos and no library that already solves these problems.
 
 ## Current status
 
-**Phases 1 to 3 of 8 are done.** Right now the nodes find each other by UDP
+**Phases 1 to 4 of 8 are done.** Right now the nodes find each other by UDP
 broadcast (or through TCP seeds where broadcast is blocked), connect over our
 own TCP protocol, elect a leader with the **Bully algorithm** (with epoch
 numbers), keep a numbered group view, and send heartbeats that mark every peer
 healthy, delayed, suspected or offline. When the leader is killed, a new one
-is elected in about 3 s (measured 20 of 20 times under 5 s). There is no chat
-messaging, database or web page yet.
+is elected in about 3 s (measured 20 of 20 times under 5 s).
+
+Since phase 4 they also carry **chat messages**: the leader numbers every
+message, sends it to every node with **reliable multicast** (ACK, NACK,
+retransmission, duplicate detection), and every node delivers it only once a
+**majority** has saved it, strictly in number order. Each node keeps its
+history, uuid and epoch in its **own SQLite file**. Tested with 3 senders x 100
+messages on a network that loses 20% of all messages, and with real processes
+where a backup is killed with kill -9 mid-traffic.
+
+Not built yet: a new leader collecting the others' state before it numbers
+(phase 5), the "no majority" rule for a cut-off leader (phase 5), and the web
+page (phase 6). For now chat messages are typed into a node's terminal.
 
 | Phase | What it builds | State |
 | --- | --- | --- |
 | 0 | Design and decisions | Done |
 | 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
 | 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested** |
-| 3 | Bully leader election, epochs, takeover after syncing | **Done and tested (98 tests in total)** |
-| 4 | Sequencer, reliable multicast, total order, SQLite storage | Not started |
+| 3 | Bully leader election, epochs, takeover after syncing | **Done and tested** |
+| 4 | Sequencer, reliable multicast, total order, SQLite storage | **Done and tested (144 tests in total)** |
 | 5 | Crash recovery and catch-up of missed messages | Not started |
 | 6 | React chat page and node dashboard | Not started |
 | 7 | Run on two laptops, collect evidence, report form | Not started |
@@ -50,7 +61,7 @@ messaging, database or web page yet.
 
 Every requirement and its status: [docs/progress.md](docs/progress.md).
 
-## How phases 1 to 3 work, in short
+## How phases 1 to 4 work, in short
 
 ```
  node-a (rank 1)          node-b (rank 2)          node-c (rank 3)
@@ -86,8 +97,15 @@ Every requirement and its status: [docs/progress.md](docs/progress.md).
   everyone. Messages from a leader with an older epoch are ignored, so a
   leader that was frozen cannot interfere when it wakes up.
 - **Taking over after a restart:** a higher-rank node that comes back first
-  follows the current leader and gets in sync, and only then takes over by
-  Bully.
+  follows the current leader and gets in sync (including the messages it
+  missed), and only then takes over by Bully.
+- **Chat messages (phase 4):** a typed message goes to the leader
+  (CLIENT_FORWARD). The leader, acting as **sequencer**, gives it the next
+  number, saves it, and sends MULTICAST to every member. Each member saves it
+  to its own SQLite file and answers ACK. Once a majority (2 of 3) holds every
+  number up to N, the leader sends COMMIT(N), and every node prints
+  `DELIVER #N` in number order. A member that notices a gap sends NACK; the
+  leader also resends anything not acknowledged within 1 s.
 
 ## Run it
 
@@ -108,6 +126,11 @@ print the same `group view N` line. Then start
 `python scripts/start_node.py config/node-d.toml` in another terminal: it has no
 seeds, finds the others by UDP broadcast, syncs, and takes over as leader with
 epoch 2. Press Ctrl+C in node-d and node-c leads again about 3 seconds later.
+
+To chat, start each node in its own terminal with a user name, for example
+`python scripts/start_node.py config/node-a.toml --chat alice`, and type lines:
+every terminal prints the same `DELIVER #N alice: ...` lines in the same order.
+`python scripts/order_check.py` checks 300 messages through three real nodes.
 One node per terminal, the seed-fallback, crash, freeze and rejoin demos, logs
 and config fields: [docs/running.md](docs/running.md).
 
@@ -117,13 +140,14 @@ and config fields: [docs/running.md](docs/running.md).
 ruff check .            # lint
 ruff format --check .   # formatting
 mypy src                # type check
-pytest -v               # 98 automated tests, about 30 seconds
+pytest -v               # 144 automated tests, about 45 seconds
 
 python scripts/failover_trial.py --runs 20   # kill the leader 20 times, about 3 minutes
+python scripts/order_check.py --kill node-a  # 300 messages, kill -9 a backup, about 6 seconds
 ```
 
 GitHub runs the same four checks on every pull request. What each test checks,
-plus ten manual checks to do before a demo: [docs/testing.md](docs/testing.md).
+plus fourteen manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 
 ## Project layout
 
@@ -134,10 +158,13 @@ plus ten manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 | `src/dchat/network/` | Our TCP server, outgoing connections with reconnect, HELLO checks, UDP discovery |
 | `src/dchat/discovery/` | The group view (numbered member list) |
 | `src/dchat/election/` | Heartbeat failure detector, Bully election with epochs (`bully.py`) |
+| `src/dchat/messaging/` | Sequencer, hold-back queue, ACK bookkeeping and retransmission, outbox |
+| `src/dchat/replication/` | Primary-backup replication with majority commit (`primary_backup.py`) |
+| `src/dchat/storage/` | Each node's own SQLite file (`database.py`) |
 | `src/dchat/node/` | Config loading, clock, node manager (event queue; the six node states) |
 | `src/dchat/monitoring/` | Console logs, JSON log files, event list |
-| `scripts/` | Start one node or several at once; time leader failover (`failover_trial.py`) |
-| `tests/` | `unit/`, `election/`, `network/` and `failure/` tests |
+| `scripts/` | Start one node or several at once; time leader failover (`failover_trial.py`); check total order with real processes (`order_check.py`) |
+| `tests/` | `unit/`, `election/`, `multicast/`, `network/` and `failure/` tests |
 | `docs/` | Guides, progress, design decisions, and test evidence (`docs/evidence/`) |
 
 ## Documentation

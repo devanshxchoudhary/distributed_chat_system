@@ -5,7 +5,8 @@ Pydantic checks the shape; anything that does not fit is dropped and logged.
 
 Each payload model is added in the phase that first uses it: HELLO in
 phase 1; DISCOVER, DISCOVER_REPLY, JOIN_REQUEST, GROUP_VIEW, HEARTBEAT and
-HEARTBEAT_ACK in phase 2; ELECTION, ANSWER and COORDINATOR in phase 3 (see
+HEARTBEAT_ACK in phase 2; ELECTION, ANSWER and COORDINATOR in phase 3;
+CLIENT_FORWARD, CLIENT_ACK, MULTICAST, ACK, NACK and COMMIT in phase 4 (see
 docs/progress.md).
 """
 
@@ -15,7 +16,7 @@ import uuid
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PROTOCOL_VERSION = 1
 
@@ -148,7 +149,7 @@ class HeartbeatPayload(BaseModel):
 
     view_id: int = Field(ge=0)
     rank: int = Field(ge=1)  # phase 3: the leader's rank, so an unexpected HEARTBEAT is a claim
-    committed_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
+    committed_seq: int = Field(default=0, ge=0)  # phase 4: every number up to here is committed
 
 
 class HeartbeatAckPayload(BaseModel):
@@ -158,7 +159,7 @@ class HeartbeatAckPayload(BaseModel):
 
     view_id: int = Field(ge=0)  # lets the leader resend a view the member missed
     view_leader: str | None = None  # who made that view (two leaders may reuse a number)
-    stored_seq: int = Field(default=0, ge=0)  # used from phase 4; always 0 now
+    stored_seq: int = Field(default=0, ge=0)  # phase 4: we have saved 1..stored_seq, no gaps
 
 
 # -- phase 3: Bully election (lecture 12) -------------------------------------------------------
@@ -189,6 +190,84 @@ class CoordinatorPayload(BaseModel):
     rank: int = Field(ge=1)
 
 
+# -- phase 4: sequencer and reliable multicast (lectures 10 and 13) -----------------------------
+# The epoch of the leader travels in the envelope. A member only accepts MULTICAST and
+# COMMIT from the leader it follows, in that leader's epoch (R9).
+
+MAX_CONTENT_CHARS = 2000
+MAX_RANGE = 200  # a NACK asks for at most this many numbers at once
+
+
+class ChatMessage(BaseModel):
+    """One chat message as a user wrote it. The sequence number is added by the leader."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    message_id: str = Field(min_length=1, max_length=64)  # chosen by the sender; dedup key
+    client_id: str = Field(min_length=1, max_length=64)  # who sent it (a browser from phase 6)
+    username: str = Field(min_length=1, max_length=40)
+    content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
+    client_ts: float | None = None  # the sender's clock; shown only, never used for order
+
+
+class ClientForwardPayload(ChatMessage):
+    """CLIENT_FORWARD: "please number this message". Any node -> leader. Resent until acked."""
+
+
+ClientAckStatus = Literal["accepted", "duplicate", "not_leader"]
+
+
+class ClientAckPayload(BaseModel):
+    """CLIENT_ACK: the leader's answer to CLIENT_FORWARD."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    message_id: str = Field(min_length=1, max_length=64)
+    status: ClientAckStatus
+    seq: int | None = Field(default=None, ge=1)  # the number it got (accepted or duplicate)
+
+
+class MulticastPayload(BaseModel):
+    """MULTICAST: message number ``seq``. Leader -> every member. Also used to retransmit."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seq: int = Field(ge=1)
+    message: ChatMessage
+
+
+class AckPayload(BaseModel):
+    """ACK: "I have saved number ``seq`` to SQLite, and I hold 1..stored_seq with no gap"."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seq: int = Field(ge=1)
+    stored_seq: int = Field(ge=0)
+
+
+class NackPayload(BaseModel):
+    """NACK: "I am missing numbers from_seq..to_seq; please send them again"."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_seq: int = Field(ge=1)
+    to_seq: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _a_range(self) -> NackPayload:
+        if not 0 <= self.to_seq - self.from_seq < MAX_RANGE:
+            raise ValueError(f"need from_seq <= to_seq and at most {MAX_RANGE} numbers")
+        return self
+
+
+class CommitPayload(BaseModel):
+    """COMMIT: every number up to ``up_to_seq`` is stored on a majority; deliver them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    up_to_seq: int = Field(ge=0)
+
+
 # The payload model for each type that has one so far.
 PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.HELLO: HelloPayload,
@@ -201,6 +280,12 @@ PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.ELECTION: ElectionPayload,
     MessageType.ANSWER: AnswerPayload,
     MessageType.COORDINATOR: CoordinatorPayload,
+    MessageType.CLIENT_FORWARD: ClientForwardPayload,
+    MessageType.CLIENT_ACK: ClientAckPayload,
+    MessageType.MULTICAST: MulticastPayload,
+    MessageType.ACK: AckPayload,
+    MessageType.NACK: NackPayload,
+    MessageType.COMMIT: CommitPayload,
 }
 
 

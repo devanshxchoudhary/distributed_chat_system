@@ -182,3 +182,84 @@ epoch, same view". Phase 5 adds catching up on missed messages to the same
 The node's `role` is now worked out in one place from four facts (still
 discovering? election phase? are we the leader? are we in sync?), so the six
 states of the blueprint can never disagree with each other.
+
+## D13. SQLite through Python's own `sqlite3` module (14 Dec 2026)
+
+The master spec lists `aiosqlite`. We use the `sqlite3` module that comes with
+Python instead: one dependency less, and nothing to install. Each write is one
+small row, and with `synchronous=FULL` the node has to wait for the disk before
+it may send an ACK anyway (R18). Because a node handles one event at a time
+(D4), a short blocking write cannot cause a race. If writes ever slow the event
+loop down noticeably, moving them to a thread is a local change in
+`storage/database.py`.
+
+Settings: `journal_mode=WAL` (a crash in the middle of a write never corrupts
+the file) and `synchronous=FULL` (a commit is on disk when it returns).
+
+## D14. Three tables now instead of the blueprint's five (14 Dec 2026)
+
+The blueprint's schema (section 8) has `schema_version`, `node_state`,
+`messages`, `group_view` and `client_sessions`. Phase 4 creates the first
+three, which is what phase 4 needs:
+
+| Table | Phase 4 holds | Change from the blueprint |
+| --- | --- | --- |
+| `schema_version` | 1 | — |
+| `node_state` | uuid, highest epoch seen, `committed_seq`, `delivered_seq` | The epoch is one number. The leader's rank (the tie-breaker of D11) is known from the messages, so it is not saved. `leader_id` and `view_id` are not saved: a restarted node learns both from the cluster |
+| `messages` | seq, epoch, message_id (UNIQUE), client_id, username, content, client_ts | No `committed` column: a message is committed when `seq <= node_state.committed_seq`, one fact in one place |
+
+`group_view` is not saved, because the leader owns the view and every node
+gets it again by GROUP_VIEW after a restart. `client_sessions` belongs to the
+browsers (phase 6).
+
+## D15. The chat algorithms as one socket-free class (14 Dec 2026)
+
+Like the Bully election (D10), all of phase 4 is code with no sockets and no
+clock: `replication/primary_backup.py` (`Replicator`) plus four small helpers
+in `messaging/` (sequencer, hold-back queue, ACK bookkeeping, outbox). The node
+manager only checks the epoch of each message and hands it over. So the
+acceptance test runs the same code on an in-memory network that loses 20% of
+all messages and shuffles them (`tests/support/fake_chat_net.py`).
+
+Choices inside it, each to keep the algorithm short and explainable:
+
+- **ACK carries `stored_seq`**, "I have 1..N with no gap", as well as the
+  number it acknowledges. HEARTBEAT_ACK carries the same number. So a lost ACK
+  is repaired by the next one, and the leader needs one number per member
+  instead of a table of who has which message.
+- **Commit = the majority's prefix.** Sort the members' `stored_seq` (the
+  leader's own included) from high to low; the value at position "majority"
+  is committed. A message is committed only together with every number below
+  it, so delivery in number order never waits for a commit.
+- **Retransmission:** a member that is behind and made no progress for 1 s
+  (`retransmit_ms`) gets up to 100 messages again. A NACK is answered at once.
+  A member that has not reported its `stored_seq` yet gets no retransmission
+  until its first ACK or HEARTBEAT_ACK, so a new leader does not flood anyone.
+- **Duplicates:** the leader checks `message_id` (UNIQUE in SQLite); a member
+  that gets a number it holds keeps one copy and ACKs again, so the leader
+  stops resending.
+- **Outbox:** the node a message was typed on resends CLIENT_FORWARD every
+  second until CLIENT_ACK, and at once when it follows a new leader.
+- **Replacing a message:** a member replaces a stored message only if it is
+  uncommitted and the new one comes from a newer epoch, in one transaction.
+  Anything else is logged as a conflict and kept; phase 5 makes conflicts
+  impossible by collecting state before a new leader numbers anything.
+
+## D16. "In sync" now also means "holds the committed history" (14 Dec 2026)
+
+D12 said phase 5 would add the chat history to the `syncing` step. A small
+part of that is in phase 4 already, because without it the rejoin takeover
+(R8) could make a node with an old history the sequencer: a syncing node only
+counts as in sync once its leader has told it the committed number (COMMIT or
+HEARTBEAT) and it holds every message up to that number. It fetches what it
+misses with the ordinary NACK of reliable multicast. Phase 5 adds
+SYNC_REQUEST (batches of 200) and the new leader's STATE_QUERY.
+
+## D17. Chat from the terminal until the browser page exists (14 Dec 2026)
+
+Phase 4 has no web page, but the team must be able to demo and debug chat
+messages. `--chat USERNAME` makes the node read lines from its terminal and
+send each one as a chat message. Each line becomes a `ChatInput` event on the
+node's queue, like a network message, so it goes through the same one-at-a-
+time path the browser will use in phase 6. `scripts/order_check.py` uses the
+same option to send 300 messages through three real processes.
