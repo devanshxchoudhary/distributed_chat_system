@@ -7,12 +7,14 @@ GROUP_VIEW. Members simply keep the newest view they got from their leader.
 So when all nodes show the same ``view_id``, they all agree on the members.
 
 Crashed members stay in the view, marked ``offline``. They are never removed
-automatically, so the majority used from phase 4 on never silently shrinks.
+automatically, so the majority never silently shrinks.
 
 This file has no sockets and no clock, so the tests can drive it directly.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 from dchat.protocol.messages import GroupViewPayload, MemberInfo, PeerStatus
 
@@ -33,6 +35,9 @@ class GroupView:
     def sorted_members(self) -> list[MemberInfo]:
         return sorted(self.members.values(), key=lambda m: m.rank)
 
+    def others(self, node_id: str) -> list[MemberInfo]:
+        return [m for m in self.sorted_members() if m.node_id != node_id]
+
     def accept(self, view: GroupViewPayload, *, force: bool = False) -> bool:
         """A member installs a view from its leader if it is newer than the one it has.
 
@@ -45,6 +50,16 @@ class GroupView:
         self.leader_id = view.leader_id
         self.members = {m.node_id: m for m in view.members}
         return True
+
+    def learn(self, members: Iterable[MemberInfo]) -> bool:
+        """Add members we did not know (phase 5). Returns True if somebody was added.
+
+        Used after a restart (the saved view, DISCOVER_REPLY) and by a new leader (from
+        the STATE_REPORTs). It never removes anyone, so the majority never shrinks.
+        """
+        new = [m for m in members if m.node_id not in self.members]
+        self.members.update({m.node_id: m for m in new})
+        return bool(new)
 
     def describe(self) -> str:
         """One readable line for the log, for example ``node-a healthy, node-b offline``."""

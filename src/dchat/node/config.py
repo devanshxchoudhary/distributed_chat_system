@@ -68,7 +68,7 @@ class NodeConfig(BaseModel):
     udp_port: int = Field(default=9100, ge=1, le=65535)  # the same on every node
     udp_discovery: bool = True  # false = never broadcast; find the cluster through seeds only
     broadcast_addr: str = "255.255.255.255"
-    api_port: int = Field(default=0, ge=0, le=65535)
+    api_port: int = Field(default=0, ge=0, le=65535)  # HTTP API of this node; 0 = off
     db_path: str
     log_dir: str = "data/logs"
     seeds: tuple[str, ...] = ()

@@ -29,11 +29,19 @@ class AckTracker:
         self.retransmit_after = retransmit_after
         self.stored: dict[str, int] = {}  # member -> it has 1..n with no gap
         self._waiting_since: dict[str, float] = {}  # member -> last progress (or resend)
+        self._window_end: dict[str, int] = {}  # member -> last number of the batch we resent
 
     def reset(self) -> None:
         """A new leader starts with no knowledge of its members."""
         self.stored.clear()
         self._waiting_since.clear()
+        self._window_end.clear()
+
+    def forget(self, member: str) -> None:
+        """The member has just (re)connected; it tells us itself how far it is."""
+        self.stored.pop(member, None)
+        self._waiting_since.pop(member, None)
+        self._window_end.pop(member, None)
 
     def heard(self, member: str, stored_seq: int, now: float) -> bool:
         """A member reported ``stored_seq`` (in an ACK or HEARTBEAT_ACK). True if it is news."""
@@ -60,5 +68,28 @@ class AckTracker:
             return None
         if now - self._waiting_since.get(member, now) < self.retransmit_after:
             return None
+        return self._window(member, have, last_seq, now)
+
+    def fetching(self, member: str, now: float) -> None:
+        """The member fetches batches itself (SYNC_REQUEST), so do not resend to it as well."""
+        self._window_end.pop(member, None)
         self._waiting_since[member] = now
-        return have + 1, min(last_seq, have + WINDOW)
+
+    def first_window(self, member: str, last_seq: int, now: float) -> tuple[int, int]:
+        """A new leader sends the first batch a member may be missing without waiting 1 s."""
+        return self._window(member, self.stored.get(member, 0), last_seq, now)
+
+    def next_window(self, member: str, last_seq: int, now: float) -> tuple[int, int] | None:
+        """The member has acknowledged a whole resent batch: the next batch, at once."""
+        have = self.stored.get(member, 0)
+        end = self._window_end.get(member)
+        if end is None or have < end:
+            return None
+        del self._window_end[member]
+        return self._window(member, have, last_seq, now) if have < last_seq else None
+
+    def _window(self, member: str, have: int, last_seq: int, now: float) -> tuple[int, int]:
+        end = min(last_seq, have + WINDOW)
+        self._waiting_since[member] = now
+        self._window_end[member] = end
+        return have + 1, end

@@ -12,9 +12,14 @@ Four numbers describe the queue::
     delivered_seq <= stored_seq,   delivered_seq <= committed_seq
 
 ``delivered_seq``  1..delivered_seq have been delivered (shown) here
-``stored_seq``     1..stored_seq are all stored here, with no gap
+``stored_seq``     1..stored_seq are all stored here, with no gap (and confirmed, see below)
 ``committed_seq``  the leader said 1..committed_seq are on a majority
 ``waiting``        stored numbers above delivered_seq (the queue itself)
+
+Phase 5: only *confirmed* numbers are in the queue: committed ones, and ones our
+present leader sent us. When the leader changes, the queue is rebuilt from
+SQLite (``Database.confirmed_after``), so a leftover message of an older leader
+is never acknowledged or delivered by mistake.
 
 The messages themselves are in SQLite; this class only tracks numbers, so it
 has no database, no sockets and no clock, and the tests can drive it directly.
@@ -41,12 +46,6 @@ class HoldbackQueue:
         if seq > self.delivered_seq:
             self.waiting.add(seq)
             self._advance()
-
-    def remove(self, seq: int) -> None:
-        """An uncommitted message was taken out again (replaced by a newer leader's one)."""
-        self.waiting.discard(seq)
-        if seq <= self.stored_seq:
-            self.stored_seq = seq - 1
 
     def commit(self, up_to: int) -> bool:
         """The leader says 1..up_to are committed. Returns True if that is news."""

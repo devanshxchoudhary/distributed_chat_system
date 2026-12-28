@@ -57,7 +57,7 @@ async def test_restarted_backup_keeps_its_history_and_catches_up(
     assert len(a.db.entries()) == 5  # its old history is still there
     await wait_until(lambda: same_view(nodes, "node-c", {n: "healthy" for n in NAMES[:3]}))
     c.submit("carol", "after a is back")
-    # The new MULTICAST shows node-a the gap 6..10; it NACKs and gets them.
+    # It fetches 6..10 with SYNC_REQUEST and gets 11 as a normal MULTICAST.
     await wait_until(lambda: a.replicator.delivered_seq == 11)
     assert history(a) == history(c)
     assert [seq for seq, _ in delivered(a)] == list(range(6, 12))  # 1..5 were delivered before

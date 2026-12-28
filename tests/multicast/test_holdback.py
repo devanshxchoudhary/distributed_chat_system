@@ -44,12 +44,3 @@ def test_restart_rebuilds_the_queue_from_saved_numbers() -> None:
     assert q.stored_seq == 4
     assert q.deliverable() == [3, 4]
     assert q.missing(limit=100) == (5, 5)
-
-
-def test_removing_a_replaced_message_reopens_its_gap() -> None:
-    q = HoldbackQueue()
-    for seq in (1, 2, 3):
-        q.add(seq)
-    q.remove(2)
-    assert q.stored_seq == 1
-    assert q.missing(limit=100) == (2, 2)
