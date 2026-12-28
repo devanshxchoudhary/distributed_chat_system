@@ -53,7 +53,7 @@ page (phase 6). For now chat messages are typed into a node's terminal.
 | 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
 | 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested** |
 | 3 | Bully leader election, epochs, takeover after syncing | **Done and tested** |
-| 4 | Sequencer, reliable multicast, total order, SQLite storage | **Done and tested (144 tests in total)** |
+| 4 | Sequencer, reliable multicast, total order, SQLite storage | **Done and tested** |
 | 5 | Crash recovery and catch-up of missed messages | Not started |
 | 6 | React chat page and node dashboard | Not started |
 | 7 | Run on two laptops, collect evidence, report form | Not started |
