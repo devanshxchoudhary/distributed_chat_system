@@ -14,7 +14,7 @@ udp_discovery = true           # false = never broadcast DISCOVER; use the seeds
 broadcast_addr = "255.255.255.255"  # or your LAN's broadcast address, e.g. "192.168.1.255"
 api_port = 8002                # browser HTTP and WebSocket port (phase 6)
 
-db_path = "data/node-b.db"
+db_path = "data/node-b.db"  # this node's own SQLite file (never shared)
 log_dir = "data/logs"
 
 # TCP seeds: peers we also ask at start-up. They are the fallback for networks
@@ -31,3 +31,4 @@ delayed_ms = 1000              # a peer silent this long is "delayed" (yellow)
 leader_timeout_ms = 2000       # a peer silent this long is "suspected" (red); a silent leader starts an election
 election_answer_ms = 1000      # Bully: wait this long for an ANSWER from a higher rank
 coordinator_wait_ms = 3000     # Bully: after an ANSWER, wait this long for COORDINATOR
+retransmit_ms = 1000           # resend a chat message (MULTICAST, CLIENT_FORWARD, NACK) unanswered this long

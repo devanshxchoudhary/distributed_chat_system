@@ -1,6 +1,6 @@
 # How to run the project
 
-This page only describes what is built today (phases 1 to 3). The nodes:
+This page only describes what is built today (phases 1 to 4). The nodes:
 
 - find each other by **UDP broadcast**, or through **TCP seeds** where broadcast
   is blocked;
@@ -9,10 +9,17 @@ This page only describes what is built today (phases 1 to 3). The nodes:
   and number every leader with an **epoch**;
 - keep a numbered **group view** (the member list), owned by the leader;
 - send **heartbeats** every 500 ms and mark each peer healthy, delayed,
-  suspected or offline. A leader that is silent for 2 s causes a new election.
+  suspected or offline. A leader that is silent for 2 s causes a new election;
+- carry **chat messages** (phase 4): the leader numbers every message (it is
+  the **sequencer**), sends it to every member (**reliable multicast** with
+  ACK, NACK and retransmission), and every node shows ("delivers") a message
+  only once a **majority** has stored it, strictly in number order;
+- keep everything in their **own SQLite file** (`data/node-a.db` and so on):
+  the messages, the node's uuid and the highest epoch it has seen.
 
-They do **not** carry chat messages or store anything in a database yet
-(phases 4 and 5).
+There is no web page yet (phase 6). For now you type chat messages into a
+node's terminal (section 9). A new leader does not yet collect the other
+nodes' state before numbering (phase 5, see progress.md, known limits).
 
 ## 1. One-time setup
 
@@ -60,6 +67,9 @@ and the lines from the network code, `DISCOVER` and `HELLO` are left out):
 12:42:59 INFO  [node-b backup epoch 1] in sync with leader node-c (epoch 1, view 3)
 ```
 
+(This run is from phase 3. Since phase 4 every node also prints a `database ...`
+line at start, and the `in sync` line ends with `messages up to #N`.)
+
 How to read a line: `[node-a electing epoch 0]` means "written by node-a, its
 state is `electing`, the epoch of the leader it follows is 0" (0 = no leader
 yet). The six states (blueprint section 6):
@@ -67,8 +77,8 @@ yet). The six states (blueprint section 6):
 | State | Meaning |
 | --- | --- |
 | `discovering` | The first 3 s: looking for the cluster |
-| `syncing` | Follows a leader, but is not in that leader's group view yet |
-| `backup` | Follows a leader and is in its group view |
+| `syncing` | Follows a leader, but is not in that leader's group view yet, or still lacks messages the leader has committed |
+| `backup` | Follows a leader, is in its group view and holds every committed message |
 | `electing` | Sent ELECTION to every higher rank; waits 1 s for an ANSWER |
 | `waiting` | Got an ANSWER; waits 3 s for the COORDINATOR |
 | `leader` | Won the election |
@@ -98,6 +108,7 @@ Options you can add at the end:
 | `--log-level DEBUG` | Also show every failed connect attempt, every UDP broadcast and every ignored message |
 | `--no-broadcast` | Turn UDP discovery off for this node (it neither sends nor answers DISCOVER), as on eduroam |
 | `--seed 127.0.0.1:9001` | Use this seed instead of the ones in the config file (repeat for more seeds) |
+| `--chat alice` | Every line you type in this terminal is sent as a chat message from user `alice` (section 9) |
 
 ## 4. Demo: a new node finds the cluster by UDP broadcast, then takes over
 
@@ -123,8 +134,8 @@ others is the broadcast.
 
 The order matters (requirement R8): node-d first **follows** node-c, gets
 **in sync** (it is in node-c's group view), and only **then** starts the
-election that makes it leader. In phase 5 "in sync" will also mean "has
-copied the chat history". The view number goes on from 4 to 5; it never
+election that makes it leader. Since phase 4, "in sync" also means "holds
+every message the leader has committed" (section 10). The view number goes on from 4 to 5; it never
 restarts at 1, and the epoch goes from 1 to 2.
 
 ## 5. Demo: the same with broadcast off (seed fallback)
@@ -229,12 +240,123 @@ Press Ctrl+C in node-c (the leader). node-b takes over in about 3 s
 12:44:38 INFO  [node-c leader epoch 5] no higher rank answered: we are the leader, epoch 5; COORDINATOR to node-a, node-b
 ```
 
-The restarted node starts at epoch 0 (the epoch is not saved on disk until
-phase 4), learns the current epoch 4 from the cluster, and wins with epoch 5.
+(This run is from phase 3, before the epoch was saved.) Since phase 4 the
+node also reads the highest epoch it has seen from its SQLite file at start
+and prints it in its `database ...` line, so even alone it never reuses an
+old epoch. It learns the current epoch 4 from the cluster and wins with epoch 5.
 A node with a lower rank that comes back (for example node-a) only syncs and
 becomes a backup; nobody holds an election.
 
-## 9. Where the logs go
+## 9. Demo: chat messages in one order on every node
+
+Open three terminals and start each node with `--chat` and a user name:
+
+```bash
+python scripts/start_node.py config/node-a.toml --chat alice    # terminal 1
+python scripts/start_node.py config/node-b.toml --chat bob      # terminal 2
+python scripts/start_node.py config/node-c.toml --chat carol    # terminal 3
+```
+
+Wait for `we are the leader, epoch 1` on node-c. Then type a line in any of
+the three terminals and press Enter. Our run (three lines typed quickly in each
+terminal; most lines left out):
+
+```
+15:09:36 INFO  [node-a discovering epoch 0] database data/node-a.db: 0 message(s), committed up to #0, delivered up to #0, epoch 0
+15:09:40 INFO  [node-c leader epoch 1] numbered #1: 2d6b6b15 from carol
+15:09:40 INFO  [node-c leader epoch 1] numbered #4: 53a9f918 from alice
+15:09:40 INFO  [node-c leader epoch 1] numbered #7: 6bfdd38d from bob
+15:09:40 INFO  [node-c leader epoch 1] DELIVER #1 carol: c0
+15:09:40 INFO  [node-a backup epoch 1] DELIVER #1 carol: c0
+15:09:40 INFO  [node-a backup epoch 1] DELIVER #4 alice: a0
+15:09:40 INFO  [node-b backup epoch 1] DELIVER #4 alice: a0
+15:09:40 INFO  [node-b backup epoch 1] DELIVER #7 bob: b0
+```
+
+What happens for one line typed on node-a (blueprint section 7.3):
+
+1. node-a keeps it in its outbox and sends **CLIENT_FORWARD** to the leader node-c.
+2. node-c checks the message id (duplicate?), gives it the next number,
+   **saves it in `data/node-c.db`**, prints `numbered #N`, and sends
+   **CLIENT_ACK** back to node-a.
+3. node-c sends **MULTICAST(#N)** to node-a and node-b, one TCP send each.
+4. Each of them saves it in its own database first, then answers **ACK**.
+5. As soon as the leader plus one backup (2 of 3, a majority) hold every
+   number up to N, they are **committed**: node-c sends **COMMIT(N)** (and
+   repeats it in every HEARTBEAT).
+6. Every node prints `DELIVER #N user: text` in strict number order.
+
+**Success check:** all three terminals print the same `DELIVER` lines with the
+same numbers in the same order, whoever typed what.
+
+To look into a node's database (the `sqlite3` command line tool is optional;
+Python can do the same):
+
+```bash
+python -c "import sqlite3; [print(r) for r in sqlite3.connect('data/node-a.db').execute('SELECT seq, username, content FROM messages ORDER BY seq')]"
+```
+
+## 10. Demo: the leader crashes while people chat
+
+Keep the three terminals of section 9. Press **Ctrl+C** in node-c (the leader),
+then type a line in node-a right away, during the election. Our run (shortened):
+
+```
+15:09:45 INFO  [node-b leader epoch 2] sequencer ready: next number 10 (committed up to 9)
+15:09:45 INFO  [node-b leader epoch 2] numbered #10: 23514f7b from alice
+15:09:45 INFO  [node-a syncing epoch 2] DELIVER #10 alice: during election
+```
+
+The line typed during the election waited in node-a's outbox and was sent to
+node-b as soon as node-a followed it. node-b numbers on from the highest
+number in its own database (9).
+
+Now start node-c again (same command as before). It reads its database,
+notices from node-b's HEARTBEAT that #10 to #16 are committed but missing,
+fetches them with **NACK**, and only then takes over:
+
+```
+15:09:49 INFO  [node-c discovering epoch 0] database data/node-c.db: 9 message(s), committed up to #9, delivered up to #9, epoch 1
+15:09:52 INFO  [node-c syncing epoch 2] we outrank node-b; we take over by Bully once we are in sync with it
+15:09:52 INFO  [node-c syncing epoch 2] gap: missing #10 to #16; NACK to node-b
+15:09:52 INFO  [node-b leader epoch 2] NACK from node-c for #10 to #16; sending 7 again
+15:09:52 INFO  [node-c syncing epoch 2] DELIVER #10 alice: during election
+15:09:52 INFO  [node-c backup epoch 2] in sync with leader node-b (epoch 2, view 9, messages up to #16)
+15:09:53 INFO  [node-c leader epoch 3] sequencer ready: next number 17 (committed up to 16)
+```
+
+So nothing is numbered twice and nobody's history is lost. (Limit of phase 4:
+the new leader trusts its own database. If the leader crashes in the middle of
+a message that only another backup has stored, the new leader does not fetch
+it first. Phase 5 adds that step, see progress.md.)
+
+## 11. Check total order with 300 messages, and kill -9 a backup
+
+One command starts three real node processes on free ports in a temporary
+folder, writes 100 lines into each of them at the same time, waits, and then
+compares the three SQLite files:
+
+```bash
+python scripts/order_check.py                  # about 7 s
+python scripts/order_check.py --kill node-a    # kill -9 node-a in the middle of the traffic
+```
+
+Our output on 14 Dec 2026:
+
+```
+killed node-a with SIGKILL; its database holds 166 messages
+node-a: 300 messages, numbers 1..300
+node-b: 300 messages, numbers 1..300
+node-c: 300 messages, numbers 1..300
+ok: all three nodes stored and delivered the same 300 messages in the same
+order, numbers 1..300, no gaps, no duplicates (5.2 s)
+```
+
+With `--kill`, the killed node's database is opened right after the kill: it
+is intact and agrees with the others. The node is then restarted, catches up
+and sends the rest of its messages. `--messages 50` changes the number per sender.
+
+## 12. Where the logs go
 
 Every node also writes one JSON line per log message to
 `data/logs/<node-id>.jsonl`, for example `data/logs/node-a.jsonl`:
@@ -247,11 +369,17 @@ Every node also writes one JSON line per log message to
 `event` values: `discovery_finished`, `election_started`, `election_received`,
 `answer_received`, `election_won`, `leader_changed`, `takeover_pending`,
 `synced`, `old_epoch_ignored`, `lower_claim_ignored`, `view_installed`,
-`leader_health`, `peer_down`. `scripts/failover_trial.py` reads
-`election_won` and `leader_changed` to time a failover.
-The `data/` folder is ignored by git. Delete it any time to start clean.
+`leader_health`, `peer_down`, and for chat messages `database_opened`,
+`sequencer_ready`, `sequenced`, `delivered`, `nack_sent`, `nack_received`,
+`retransmit`, `duplicate_ignored`, `replaced`, `conflict`.
+`scripts/failover_trial.py` reads `election_won` and `leader_changed` to time
+a failover.
 
-## 10. Config files
+The `data/` folder (logs and the `.db` files) is ignored by git. Delete it any
+time to start clean: **this deletes the chat history and the saved epochs too.**
+Delete it on all nodes at once, not on one only.
+
+## 13. Config files
 
 Each node has one TOML file in `config/`. The important fields:
 
@@ -265,10 +393,10 @@ Each node has one TOML file in `config/`. The important fields:
 | `udp_discovery` | `false` turns broadcast off for this node (same as `--no-broadcast`) |
 | `broadcast_addr` | Where DISCOVER is sent. `255.255.255.255` works on most networks; on two laptops you can also use the LAN's broadcast address, e.g. `192.168.1.255` |
 | `seeds` | Addresses this node also asks at start; the fallback when broadcast is blocked |
-| `[timeouts]` | `discover_ms` 3000 (wait for answers), `heartbeat_ms` 500, `delayed_ms` 1000, `leader_timeout_ms` 2000 (suspected; a silent leader starts an election), `election_answer_ms` 1000 (Bully: wait for ANSWER), `coordinator_wait_ms` 3000 (Bully: wait for COORDINATOR after an ANSWER), plus connect and reconnect values |
+| `db_path` | This node's own SQLite file, e.g. `data/node-a.db`. Created at the first start. Every node needs its own file |
+| `[timeouts]` | `discover_ms` 3000 (wait for answers), `heartbeat_ms` 500, `delayed_ms` 1000, `leader_timeout_ms` 2000 (suspected; a silent leader starts an election), `election_answer_ms` 1000 (Bully: wait for ANSWER), `coordinator_wait_ms` 3000 (Bully: wait for COORDINATOR after an ANSWER), `retransmit_ms` 1000 (resend an unanswered MULTICAST, CLIENT_FORWARD or NACK), plus connect and reconnect values |
 
-`api_port` and `db_path` are already in the files but are not used until
-later phases.
+`api_port` is already in the files but is not used until phase 6.
 
 To run on two laptops, set `advertise_host` to the laptop's own LAN IP and put
 the other laptop's address in `seeds` as a fallback. Both laptops must allow
@@ -286,3 +414,5 @@ this on two machines yet; that is planned for phase 7.
 | `discovery finished: nobody answered` although others run | Broadcast is blocked (firewall, eduroam, VPN). Add a seed or use `--seed`. |
 | Two nodes both say they are leader for a long time | They cannot reach each other over TCP. Check firewall and `advertise_host`. (Bully cannot stop this during a network split; see progress.md, known limits.) |
 | `ignored: old epoch` warnings | Normal right after a frozen or cut-off leader comes back: its messages are from an older epoch. They stop once it follows the new leader. |
+| Typed lines are not delivered | Did you start the node with `--chat NAME`? Nothing is delivered while fewer than a majority of the group view (2 of 3) are running; the message waits and is sent again. |
+| `conflicts with a message we hold` error | Two leaders numbered different messages with the same number. Phase 5 resolves this; for now, stop all nodes and delete `data/`. |

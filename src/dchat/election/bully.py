@@ -13,7 +13,7 @@ How one election runs on one node (blueprint section 7.1):
    leader, or this node has just synced with a lower-ranked leader.
 2. Send ELECTION to every connected higher-ranked peer. Phase ``electing``.
 3. No ANSWER within 1 s: nobody higher is alive, so we win. The epoch goes
-   up by one, and COORDINATOR goes to every peer.
+   up by one and is saved, and COORDINATOR goes to every peer.
 4. An ANSWER came: someone higher takes over. Phase ``waiting``. If its
    COORDINATOR does not arrive within 3 s, start again from step 2.
 
@@ -72,6 +72,7 @@ class Bully:
         answer_timeout: float = 1.0,
         coordinator_timeout: float = 3.0,
         log: logging.LoggerAdapter[logging.Logger] | logging.Logger | None = None,
+        save_epoch: Callable[[int], None] | None = None,
     ) -> None:
         self.node_id = node_id
         self.rank = rank
@@ -80,6 +81,7 @@ class Bully:
         self.answer_timeout = answer_timeout
         self.coordinator_timeout = coordinator_timeout
         self.log = log or logging.getLogger(f"dchat.bully.{node_id}")
+        self._save_epoch = save_epoch or (lambda epoch: None)  # phase 4: SQLite
 
         self.phase: Phase = "idle"
         self.leader_id: str | None = None  # the leader we follow (or ourselves)
@@ -177,8 +179,13 @@ class Bully:
         return "new"
 
     def saw_epoch(self, epoch: int) -> None:
-        """Remember the newest epoch any message showed us, so our next epoch is above it."""
-        self.highest_epoch_seen = max(self.highest_epoch_seen, epoch)
+        """Remember the newest epoch any message showed us, so our next epoch is above it.
+
+        It is also saved (in SQLite), so after a restart we still never pick an old number.
+        """
+        if epoch > self.highest_epoch_seen:
+            self.highest_epoch_seen = epoch
+            self._save_epoch(epoch)
 
     # -- time-outs ------------------------------------------------------------------------------
     def tick(self, now: float) -> bool:
@@ -193,7 +200,7 @@ class Bully:
     def _win(self) -> None:
         """Step 3: nobody higher answered. New epoch, and COORDINATOR to everyone."""
         self.epoch = max(self.epoch, self.highest_epoch_seen) + 1
-        self.highest_epoch_seen = self.epoch
+        self.saw_epoch(self.epoch)  # saved to disk before anyone hears of it
         self.leader_id, self.leader_rank = self.node_id, self.rank
         self.phase = "idle"
         peers = sorted(self._peers())

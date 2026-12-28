@@ -135,3 +135,42 @@ def test_election_messages_are_accepted() -> None:
     for msg_type in (MessageType.ELECTION, MessageType.ANSWER, MessageType.COORDINATOR):
         env = make_envelope(msg_type, cluster="c", sender="node-b", epoch=3, payload={"rank": 2})
         assert parse_envelope(env.model_dump(mode="json")) == env
+
+
+# -- phase 4 messages ----------------------------------------------------------------------------
+
+CHAT = {"message_id": "m-1", "client_id": "c-1", "username": "alice", "content": "hi"}
+
+
+def test_chat_messages_are_accepted() -> None:
+    good = {
+        MessageType.CLIENT_FORWARD: CHAT,
+        MessageType.CLIENT_ACK: {"message_id": "m-1", "status": "accepted", "seq": 4},
+        MessageType.MULTICAST: {"seq": 4, "message": CHAT},
+        MessageType.ACK: {"seq": 4, "stored_seq": 4},
+        MessageType.NACK: {"from_seq": 2, "to_seq": 3},
+        MessageType.COMMIT: {"up_to_seq": 4},
+    }
+    for msg_type, payload in good.items():
+        env = make_envelope(msg_type, cluster="c", sender="node-c", epoch=1, payload=payload)
+        assert parse_envelope(env.model_dump(mode="json")) == env
+
+
+@pytest.mark.parametrize(
+    ("msg_type", "payload"),
+    [
+        (MessageType.CLIENT_FORWARD, {**CHAT, "content": ""}),  # empty message
+        (MessageType.CLIENT_FORWARD, {**CHAT, "content": "x" * 2001}),  # over 2,000 characters
+        (MessageType.CLIENT_ACK, {"message_id": "m-1", "status": "maybe"}),
+        (MessageType.MULTICAST, {"seq": 0, "message": CHAT}),  # numbers start at 1
+        (MessageType.ACK, {"seq": 4}),  # stored_seq is required
+        (MessageType.NACK, {"from_seq": 5, "to_seq": 3}),  # backwards
+        (MessageType.NACK, {"from_seq": 1, "to_seq": 500}),  # asks for too many at once
+        (MessageType.COMMIT, {"up_to_seq": -1}),
+    ],
+)
+def test_bad_chat_payloads_are_refused(msg_type: MessageType, payload: dict[str, Any]) -> None:
+    data = make_envelope(msg_type, cluster="c", sender="node-a", epoch=0).model_dump(mode="json")
+    data["payload"] = payload
+    with pytest.raises(InvalidMessage):
+        parse_envelope(data)
