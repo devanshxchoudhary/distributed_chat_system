@@ -1,0 +1,54 @@
+scripts/simulate_failure.py, 28 Dec 2026, one machine (Linux), three real node processes,
+real TCP on 127.0.0.1. The network split is simulated inside the nodes.
+
+leader-crash:
+  three nodes are running, node-c leads in epoch 1
+  killed the leader node-c in the middle of the burst (kill -9)
+  already delivered: 101 on node-a, 101 on node-b
+  node-b leads in epoch 2 after 3.7 s, state collected
+  checked: every message delivered before the crash has the same number on node-a
+  checked: every message delivered before the crash has the same number on node-b
+  restarted node-c
+  node-c caught up and leads again in epoch 3
+  checked: all three nodes have the same history
+  checked: numbers 1..200, no gap
+  checked: no message is there twice
+  checked: all 200 expected messages are there
+ok: leader-crash (21.3 s)
+
+backup-crash:
+  three nodes are running, node-c leads in epoch 1
+  killed the backup node-a (kill -9)
+  node-b and node-c are still a majority: they delivered 400 more messages
+  checked: node-a asked for what it missed with SYNC_REQUEST
+  checked: all three nodes have the same history
+  checked: numbers 1..401, no gap
+  checked: no message is there twice
+  checked: all 401 expected messages are there
+ok: backup-crash (20.7 s)
+
+partition:
+  three nodes are running, node-c leads in epoch 1
+  network split: node-c (the leader) alone, node-a and node-b together
+  big side: node-b leads in epoch 2 with a majority (2 of 3)
+  small side: node-c still thinks it leads, but says NO MAJORITY (1 of 3)
+  checked: the big side goes on chatting
+  checked: the single node delivered nothing
+  checked: its message waits, it is not lost
+  network healed
+  checked: all three nodes have the same history
+  checked: numbers 1..12, no gap
+  checked: no message is there twice
+  checked: all 12 expected messages are there
+ok: partition (20.7 s)
+
+all-crash:
+  three nodes are running, node-c leads in epoch 1
+  killed all three nodes (kill -9)
+  checked: node-c alone remembers it is only 1 of 3
+  checked: the old history is unchanged
+  checked: all three nodes have the same history
+  checked: numbers 1..61, no gap
+  checked: no message is there twice
+  checked: all 61 expected messages are there
+ok: all-crash (24.3 s)

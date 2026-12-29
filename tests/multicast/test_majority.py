@@ -23,13 +23,45 @@ def test_committed_up_to_needs_a_majority_holding_every_number_below() -> None:
 
 def test_leader_alone_commits_nothing_in_a_group_of_three() -> None:
     net = FakeChatNet(["node-a", "node-b", "node-c"])
-    net.alive -= {"node-a", "node-b"}  # both backups are cut off
+    net.step()  # everybody has answered the leader once
+    net.alive -= {"node-a", "node-b"}  # now both backups are cut off
     net.submit("node-c", 1)
-    net.step(3.0)
     leader = net.nodes["node-c"]
     assert leader.sequencer.last_seq == 1  # numbered and saved ...
+    net.step(3.0)
     assert leader.committed_seq == 0  # ... but not committed
     assert net.delivered["node-c"] == []  # so nobody sees it
+
+
+def test_leader_stops_numbering_after_2_s_without_a_majority() -> None:
+    """R17: the message waits, and is numbered once a majority answers again."""
+    net = FakeChatNet(["node-a", "node-b", "node-c"])
+    net.step()
+    net.alive -= {"node-a", "node-b"}
+    net.step(2.1)
+    leader = net.nodes["node-c"]
+    assert not leader.may_number(net.clock.now())
+    net.submit("node-c", 1)
+    assert leader.sequencer.last_seq == 0  # not even numbered
+    assert len(leader.outbox) == 1  # but kept
+    net.alive.add("node-b")
+    net.run_until(lambda: len(net.delivered["node-c"]) == len(net.delivered["node-b"]) == 1)
+    assert len(leader.outbox) == 0
+
+
+def test_a_backup_is_told_when_there_is_no_majority() -> None:
+    names = ["node-a", "node-b", "node-c", "node-d"]
+    net = FakeChatNet(names)
+    net.step()
+    net.alive -= {"node-a", "node-b"}  # 2 of 4 are left: not a majority
+    net.step(2.1)
+    net.submit("node-c", 1)  # node-c is a backup, node-d leads
+    for _ in range(5):
+        net.step()
+    assert net.nodes["node-d"].sequencer.last_seq == 0
+    assert len(net.nodes["node-c"].outbox) == 1
+    net.alive |= {"node-a"}
+    net.run_until(lambda: all(len(net.delivered[n]) == 1 for n in ("node-a", "node-c", "node-d")))
 
 
 def test_one_backup_is_enough_in_a_group_of_three() -> None:

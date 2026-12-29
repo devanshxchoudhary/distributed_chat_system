@@ -1,7 +1,7 @@
 """Run one node: ``python -m dchat.node --config config/node-a.toml``.
 
 With ``--chat alice`` every line typed in the terminal is sent as a chat message
-from user "alice". This is the stand-in for the browser page of phase 6.
+from user "alice". ``python scripts/demo.py`` shows the same in a browser.
 """
 
 from __future__ import annotations
@@ -36,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="USERNAME",
         help="send every line typed in this terminal as a chat message from USERNAME",
     )
+    parser.add_argument(
+        "--allow-fault-commands",
+        action="store_true",
+        help="demo and tests only: let POST /api/cut simulate a network split on this node",
+    )
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -51,7 +56,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     configure_logging(config.node_id, config.log_dir, args.log_level)
     try:
-        asyncio.run(_run(NodeManager(config), args.chat))
+        node = NodeManager(config, allow_fault_commands=args.allow_fault_commands)
+        asyncio.run(_run(node, args.chat))
+    except OSError as exc:  # for example a port that is already in use
+        print(f"cannot start {config.node_id}: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:  # Windows: Ctrl+C arrives as an exception
         pass
     return 0

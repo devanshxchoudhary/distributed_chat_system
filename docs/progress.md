@@ -12,7 +12,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | 2 | 3 | UDP discovery with seed fallback, group view, heartbeats, peer health | TESTED |
 | 3 | 4 | Bully election, epochs, rejoin takeover | TESTED |
 | 4 | 5 | Sequencer, reliable multicast, hold-back queue, majority commit, SQLite | TESTED |
-| 5 | 6 | New-leader state collection, SYNC catch-up, minority rule, failure script | NOT STARTED |
+| 5 | 6 | New-leader state collection, SYNC catch-up, minority rule, failure script, React demo page | TESTED |
 | 6 | 7 | React chat and dashboard, browser failover | NOT STARTED |
 | 7 | 8 | Two-laptop run, evidence, report form | NOT STARTED |
 | 8 | 9 | Release, tag v1.0 | NOT STARTED |
@@ -40,7 +40,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | ID | Requirement | Status | Test |
 | --- | --- | --- | --- |
 | R7 | Bully: ELECTION, ANSWER, COORDINATOR, time-outs | TESTED on one machine (two laptops: phase 7) | `tests/election/test_bully.py`, `tests/failure/test_leader_takeover.py` |
-| R8 | Higher-rank node takes over on rejoin, after syncing | TESTED ("syncing" = in the leader's view and epoch; chat history catch-up joins this step in phase 5) | `tests/election/test_bully_rejoin.py` |
+| R8 | Higher-rank node takes over on rejoin, after syncing | TESTED ("syncing" = in the leader's view and epoch, and holding every message it has committed) | `tests/election/test_bully_rejoin.py` |
 | R9 | Epochs; messages from older epochs ignored | TESTED (saved in SQLite since phase 4; MULTICAST and COMMIT are checked too) | `tests/election/test_epochs.py`, `tests/failure/test_backup_copy.py` |
 
 ## Requirements touched in phase 4
@@ -54,7 +54,17 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | R14 | Primary-backup: every backup holds the full history | TESTED (real TCP, in one process and with three real processes) | `tests/failure/test_backup_copy.py`, `tests/failure/test_kill9.py` |
 | R18 | Saved to SQLite before ACK; survives kill -9 | TESTED | `tests/multicast/test_reliable.py`, `tests/failure/test_kill9.py`, `tests/unit/test_database.py` |
 
-R15 to R17, R19 to R21, R23, R24 and R26 are NOT STARTED.
+## Requirements touched in phase 5
+
+| ID | Requirement | Status | Test |
+| --- | --- | --- | --- |
+| R15 | New leader collects state from a majority before numbering | TESTED | `tests/failure/test_state_collection.py`, `tests/failure/test_random_crashes.py` |
+| R16 | Restarted node catches up with SYNC_REQUEST | TESTED (real TCP and real processes) | `tests/failure/test_restart.py`, `tests/failure/test_simulate_failure.py` |
+| R17 | Minority side delivers nothing; shows "no majority" | TESTED with a simulated split over real TCP (two laptops: phase 7) | `tests/failure/test_partition.py`, `tests/multicast/test_majority.py` |
+| R21 | Dashboard from real node data | IN PROGRESS: the demo page shows real `/api/status` data, but has no automated browser test and only runs with `scripts/demo.py` | by hand (testing.md M15 to M17) |
+| R23 | One command per failure scenario | TESTED | `tests/failure/test_simulate_failure.py` |
+
+R19, R20, R24 and R26 are NOT STARTED.
 
 ## Phase 1 report
 
@@ -278,7 +288,7 @@ checks M1 to M4).
    `syncing` step now waits for the committed history (D16), and
    `tests/failure/test_backup_copy.py` checks it.
 
-**Known limits, on purpose for now (phase 5 fixes the first three):**
+**Known limits at the end of phase 4 (phase 5 has fixed the first three):**
 
 - **A new leader trusts its own database.** It numbers on from the highest
   number it holds and does not ask the others first (STATE_QUERY is phase 5).
@@ -323,3 +333,66 @@ checks M1 to M4).
    `synchronous=FULL` do (R18). What is in each table.
 6. What a new leader does not do yet (state collection, phase 5), and why
    that matters only when a leader crashes in the middle of a message.
+
+## Phase 5 report
+
+**Acceptance checklist (blueprint, PR 6):**
+
+- [x] kill -9 the leader mid-burst: no committed message lost
+  (`simulate_failure.py leader-crash`, also in CI; the stricter random version is
+  `tests/failure/test_random_crashes.py`).
+- [x] 2 + 1 partition over real TCP: the single node delivers nothing and shows
+  "no majority" (`tests/failure/test_partition.py`, `simulate_failure.py partition`).
+  The split is simulated inside the nodes, not by a real cable.
+- [x] ruff, mypy and 196 tests pass (see the pull request for the CI result).
+
+**What was built** (how it works: [recovery.md](recovery.md)):
+
+- `replication/recovery.py`: merging the STATE_REPORTs of a majority into one history.
+- `replication/primary_backup.py`: a new leader collects state first; SYNC_REQUEST and
+  SYNC_RESPONSE; a leader without a majority for 2 s stops numbering; only
+  confirmed messages count after a leader change.
+- `storage/database.py`: each message has a stamp (epoch and rank of the leader that
+  sent it); the group view and the last leader are saved. Phase 4 databases are upgraded.
+- `messaging/outbox.py`: a typed message is kept until it is delivered, not only until it is numbered.
+- `election/bully.py`: after a restart, a node refuses leaders older than its last one.
+- `api/server.py`: a small HTTP API on each node.
+- `scripts/simulate_failure.py`, `scripts/demo.py`, `web/`: the failure scenarios
+  as commands, and as a React page.
+
+**Bugs found by testing and fixed before the pull request:**
+
+1. A leader that restarted within 2 s was told by the others that it still leads, and
+   believed it without an election. It now ignores that answer and is elected again.
+2. A restarted node could wait forever: its leader held an election and it
+   answered, but left the election to others because it was still syncing. It now
+   takes part when its own leader asks.
+3. A new leader did not show a recovered message if it already knew that number
+   to be committed, until the next message came.
+
+The random crash test found all three. The third and second needed over 300 random runs.
+
+**Known limits:**
+
+- **A brand-new node that starts cut off forms its own group of one** and delivers
+  alone, because nobody has told it about the others. If it meets the others later,
+  the two histories conflict: this is logged and not merged. A node that has once been
+  in a group remembers it, so this only concerns the very first start.
+- A message typed on a node that crashes before the message is delivered can be lost:
+  the outbox is only in memory. In phase 6 the browser keeps it.
+- The network split is simulated on one machine. Two laptops come in phase 7.
+- During a split both sides still elect a leader (Bully's known weakness). Only
+  the side with a majority can use it.
+- After a node was alone for a while, its higher epoch makes the others hold one more
+  election when it returns. New messages wait a few seconds; nothing is lost.
+- In a group of two, no crash is tolerated: a majority of two is two.
+- The HTTP API has no login. It is meant for a network you trust.
+
+**What every member should be able to explain:**
+
+1. Why a new leader must not trust its own database, and why reports from a majority are enough.
+2. What a stamp is, and why the newer one wins when two reports disagree.
+3. Why a message left over from an older leader does not count until the new leader sends it again.
+4. What happens on each side of a 2 + 1 split, and why two leaders are not a disaster.
+5. Why a node saves the group's members and its last leader on disk.
+6. When SYNC_REQUEST is used and when NACK.

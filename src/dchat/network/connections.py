@@ -81,6 +81,10 @@ class Connections:
         self.node_uuid = node_uuid
         self.peers: dict[str, PeerInfo] = {}
         self.links: dict[str, PeerLink] = {}  # keyed by "host:port"
+        # Simulated network split (phase 5, demo and tests only): messages to and from these
+        # nodes are thrown away, like with an unplugged cable. The TCP connections stay
+        # open but silent, so only the heartbeats can notice it, as in a real split.
+        self.cut: set[str] = set()
         self._make_hello = make_hello
         self._emit = emit
         self._link_args = (connect_timeout, backoff_start, backoff_max)
@@ -125,6 +129,8 @@ class Connections:
 
     def send(self, node_id: str, env: Envelope) -> bool:
         """Queue ``env`` for one peer. Returns False if we do not know where the peer is."""
+        if node_id in self.cut:
+            return False
         peer = self.peers.get(node_id)
         link = self.links.get(peer.hello.tcp_addr) if peer else None
         if link is None:
@@ -156,6 +162,8 @@ class Connections:
             return f"sender {env.sender!r} does not match node_id {hello.node_id!r}"
         if hello.node_id == self.node_id:
             return "that is our own node_id (we dialled ourselves, or two nodes share an id)"
+        if hello.node_id in self.cut:
+            return "simulated network split"
         known = self.peers.get(hello.node_id)
         if known and known.up and known.hello.uuid != hello.uuid:
             return f"node_id {hello.node_id} is already connected with another uuid"
