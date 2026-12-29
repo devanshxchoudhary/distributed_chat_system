@@ -14,12 +14,30 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,e2e]"
+      - name: Install the test browser
+        run: python -m playwright install --with-deps chromium
       - name: Lint (ruff)
         run: ruff check .
       - name: Format check (ruff)
         run: ruff format --check .
       - name: Type check (mypy)
         run: mypy src
-      - name: Tests (pytest)
+      - name: Tests (pytest, with a real browser)
         run: pytest -v
+        env:
+          E2E_REQUIRED: "1"  # a missing browser must fail here, not skip the tests
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: web/dist is the build of web/src
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          git add -A dist && git diff --cached --exit-code --stat
