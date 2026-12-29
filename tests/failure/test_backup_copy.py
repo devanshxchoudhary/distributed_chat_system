@@ -99,7 +99,7 @@ async def test_returning_highest_node_fetches_missed_messages_before_it_takes_ov
     c = await start(nodes, "node-c", tmp_path, cluster, seeds=(a.tcp_addr, b.tcp_addr))
     await wait_until(lambda: same_view(nodes, "node-c", {n: "healthy" for n in NAMES[:3]}))
     synced = next(e for e in c.events.after(0) if e.kind == "synced")
-    assert synced.detail["leader"] == "node-b"
+    assert synced.detail["peer"] == "node-b"
     assert history(c) == history(b)  # it caught up on 4..8 before leading
 
     c.submit("carol", "carol leads again")

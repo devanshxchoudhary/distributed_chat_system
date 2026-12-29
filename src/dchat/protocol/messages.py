@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -143,6 +143,12 @@ class GroupViewPayload(BaseModel):
     members: list[MemberInfo] = Field(min_length=1, max_length=64)
 
 
+MAX_USERS = 50  # a node names at most this many online users
+UserNames = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=40)]], Field(max_length=MAX_USERS)
+]
+
+
 class HeartbeatPayload(BaseModel):
     """HEARTBEAT: the leader is alive. Sent to every member every 500 ms."""
 
@@ -152,6 +158,7 @@ class HeartbeatPayload(BaseModel):
     rank: int = Field(ge=1)  # phase 3: the leader's rank, so an unexpected HEARTBEAT is a claim
     committed_seq: int = Field(default=0, ge=0)  # phase 4: every number up to here is committed
     majority: bool = True  # phase 5: does the leader hear from a majority? (shown to users)
+    users: dict[str, UserNames] = {}  # phase 6: node_id -> who is online there (shown only)
 
 
 class HeartbeatAckPayload(BaseModel):
@@ -162,6 +169,7 @@ class HeartbeatAckPayload(BaseModel):
     view_id: int = Field(ge=0)  # lets the leader resend a view the member missed
     view_leader: str | None = None  # who made that view (two leaders may reuse a number)
     stored_seq: int = Field(default=0, ge=0)  # phase 4: we have saved 1..stored_seq, no gaps
+    users: UserNames = []  # phase 6: who has a browser connected to this member
 
 
 # -- phase 3: Bully election (lecture 12) -------------------------------------------------------
@@ -206,7 +214,7 @@ class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     message_id: str = Field(min_length=1, max_length=64)  # chosen by the sender; dedup key
-    client_id: str = Field(min_length=1, max_length=64)  # who sent it (a browser from phase 6)
+    client_id: str = Field(min_length=1, max_length=64)  # who sent it: one browser tab
     username: str = Field(min_length=1, max_length=40)
     content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
     client_ts: float | None = None  # the sender's clock; shown only, never used for order
