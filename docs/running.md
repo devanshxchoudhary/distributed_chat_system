@@ -1,6 +1,7 @@
 # How to run the project
 
-This page only describes what is built today (phases 1 to 4). The nodes:
+This page only describes what is built today (phases 1 to 5). The quickest way to
+see everything is the browser demo in section 12. The nodes:
 
 - find each other by **UDP broadcast**, or through **TCP seeds** where broadcast
   is blocked;
@@ -17,9 +18,12 @@ This page only describes what is built today (phases 1 to 4). The nodes:
 - keep everything in their **own SQLite file** (`data/node-a.db` and so on):
   the messages, the node's uuid and the highest epoch it has seen.
 
-There is no web page yet (phase 6). For now you type chat messages into a
-node's terminal (section 9). A new leader does not yet collect the other
-nodes' state before numbering (phase 5, see progress.md, known limits).
+- **recover** (phase 5): a new leader collects the others' state before it
+  numbers anything, a restarted node fetches what it missed, and a leader
+  without a majority stops. How and why: [recovery.md](recovery.md).
+
+The chat page for users (WebSocket) comes in phase 6. For now you chat in the
+demo page (section 12) or in a node's terminal (section 9).
 
 ## 1. One-time setup
 
@@ -35,8 +39,10 @@ source .venv/bin/activate            # Windows PowerShell: .venv\Scripts\Activat
 python -m pip install -e ".[dev]"    # installs our code plus pytest, ruff and mypy
 ```
 
-The install only adds one runtime library, `pydantic`, which we use to check
-config files and messages. Everything distributed is our own code.
+The install adds three runtime libraries: `pydantic` checks config files and
+messages, and `fastapi` with `uvicorn` serve each node's small HTTP API and the
+demo page. Everything distributed is our own code. If you installed the project
+before phase 5, run the last command again.
 
 Every time you open a new terminal, go to the project folder and activate the
 virtual environment again (`source .venv/bin/activate`).
@@ -108,6 +114,7 @@ Options you can add at the end:
 | `--log-level DEBUG` | Also show every failed connect attempt, every UDP broadcast and every ignored message |
 | `--no-broadcast` | Turn UDP discovery off for this node (it neither sends nor answers DISCOVER), as on eduroam |
 | `--seed 127.0.0.1:9001` | Use this seed instead of the ones in the config file (repeat for more seeds) |
+| `--allow-fault-commands` | Demo and tests only: allows `POST /api/cut`, which simulates a network split on this node |
 | `--chat alice` | Every line you type in this terminal is sent as a chat message from user `alice` (section 9) |
 
 ## 4. Demo: a new node finds the cluster by UDP broadcast, then takes over
@@ -313,7 +320,7 @@ number in its own database (9).
 
 Now start node-c again (same command as before). It reads its database,
 notices from node-b's HEARTBEAT that #10 to #16 are committed but missing,
-fetches them with **NACK**, and only then takes over:
+fetches them (phase 4: with **NACK**), and only then takes over:
 
 ```
 15:09:49 INFO  [node-c discovering epoch 0] database data/node-c.db: 9 message(s), committed up to #9, delivered up to #9, epoch 1
@@ -325,10 +332,10 @@ fetches them with **NACK**, and only then takes over:
 15:09:53 INFO  [node-c leader epoch 3] sequencer ready: next number 17 (committed up to 16)
 ```
 
-So nothing is numbered twice and nobody's history is lost. (Limit of phase 4:
-the new leader trusts its own database. If the leader crashes in the middle of
-a message that only another backup has stored, the new leader does not fetch
-it first. Phase 5 adds that step, see progress.md.)
+So nothing is numbered twice and nobody's history is lost. (This run is from
+phase 4. Since phase 5, node-b also prints `collecting state before numbering`
+and `state collected from 2 of 3 members`, and node-c fetches the missing
+messages with `SYNC_REQUEST` instead of NACK. See section 13.)
 
 ## 11. Check total order with 300 messages, and kill -9 a backup
 
@@ -356,7 +363,82 @@ With `--kill`, the killed node's database is opened right after the kill: it
 is intact and agrees with the others. The node is then restarted, catches up
 and sends the rest of its messages. `--messages 50` changes the number per sender.
 
-## 12. Where the logs go
+## 12. The browser demo: kill, restart and cut off nodes
+
+```bash
+python scripts/demo.py
+```
+
+This starts node-a, node-b and node-c as three real processes and opens
+<http://127.0.0.1:8000>. The built page is in the repository (`web/dist`), so
+you do not need Node.js. Ctrl+C stops the page and all three nodes. Every start
+uses a new folder in `data/demo/`, so the history starts empty.
+
+What you see:
+
+- **What each node has delivered:** one row per node, one column per message
+  number, coloured by sender. Same colours in every row means the same order
+  everywhere. A crashed node's row fades and stops growing.
+- **One card per node:** its state, its epoch, how many messages it has stored
+  and delivered, and how many typed messages are still waiting. Type a message as alice
+  (node-a), bob (node-b) or carol (node-c). `Kill` is a real kill -9. `Cut off`
+  separates the node from the other two.
+- **What the nodes say:** lines from the nodes' own log files.
+- **Guided demo:** three demos with a button for each step. A step gets its tick
+  only when the nodes really report the expected state.
+
+| Guided demo | Steps | What to say |
+| --- | --- | --- |
+| Leader crash | send, kill node-c, watch, send, start node-c | 2 s of silence, Bully elects node-b with a new epoch, node-b collects state, the chat goes on; node-c catches up before it takes over |
+| Missed messages | kill node-a, send ten, start node-a | two of three are a majority; node-a asks for what it missed and its row fills up |
+| Network split | cut off node-c, watch, send on both sides, repair | two leaders, but only the side with two nodes delivers; the message on the small side waits and is delivered after the repair |
+
+The whole tour takes about a minute. The page only shows and presses buttons:
+`scripts/demo.py` starts the processes, and all distributed work happens in the nodes.
+
+**Changing the page** (only this needs Node.js): `cd web`, `npm ci`, then
+`npm run build` writes `web/dist`. For live reloading, run `scripts/demo.py` in one
+terminal and `npm run dev` in `web/` in another.
+
+## 13. One command per failure
+
+The same failures without a browser, with checks at the end. Each takes about 20 seconds.
+
+```bash
+python scripts/simulate_failure.py leader-crash   # kill -9 the leader in a burst of 200 messages
+python scripts/simulate_failure.py backup-crash   # kill -9 a backup, 400 messages go on without it
+python scripts/simulate_failure.py partition      # cut the leader off from the other two
+python scripts/simulate_failure.py all-crash      # kill -9 all three nodes
+```
+
+Our output of `partition` on 28 Dec 2026:
+
+```
+partition:
+  three nodes are running, node-c leads in epoch 1
+  network split: node-c (the leader) alone, node-a and node-b together
+  big side: node-b leads in epoch 2 with a majority (2 of 3)
+  small side: node-c still thinks it leads, but says NO MAJORITY (1 of 3)
+  checked: the big side goes on chatting
+  checked: the single node delivered nothing
+  checked: its message waits, it is not lost
+  network healed
+  checked: all three nodes have the same history
+  checked: numbers 1..12, no gap
+  checked: no message is there twice
+  checked: all 12 expected messages are there
+ok: partition (20.7 s)
+```
+
+Add `--keep data/partition` to keep the nodes' logs and databases for a closer look.
+All four outputs are in
+[evidence/phase5-failure-scenarios.txt](evidence/phase5-failure-scenarios.txt).
+
+The network split is simulated inside the nodes: they throw away everything to
+and from the other side. The TCP connections stay open but silent, as with a pulled cable. A
+split between two real laptops is planned for phase 7.
+
+## 14. Where the logs go
 
 Every node also writes one JSON line per log message to
 `data/logs/<node-id>.jsonl`, for example `data/logs/node-a.jsonl`:
@@ -371,7 +453,9 @@ Every node also writes one JSON line per log message to
 `synced`, `old_epoch_ignored`, `lower_claim_ignored`, `view_installed`,
 `leader_health`, `peer_down`, and for chat messages `database_opened`,
 `sequencer_ready`, `sequenced`, `delivered`, `nack_sent`, `nack_received`,
-`retransmit`, `duplicate_ignored`, `replaced`, `conflict`.
+`retransmit`, `duplicate_ignored`, `replaced`, `conflict`, and for recovery
+`state_query`, `state_report`, `recovered`, `sync_request`, `sync_response`,
+`no_majority`, `majority_back`, `simulated_split`.
 `scripts/failover_trial.py` reads `election_won` and `leader_changed` to time
 a failover.
 
@@ -379,7 +463,7 @@ The `data/` folder (logs and the `.db` files) is ignored by git. Delete it any
 time to start clean: **this deletes the chat history and the saved epochs too.**
 Delete it on all nodes at once, not on one only.
 
-## 13. Config files
+## 15. Config files
 
 Each node has one TOML file in `config/`. The important fields:
 
@@ -396,7 +480,10 @@ Each node has one TOML file in `config/`. The important fields:
 | `db_path` | This node's own SQLite file, e.g. `data/node-a.db`. Created at the first start. Every node needs its own file |
 | `[timeouts]` | `discover_ms` 3000 (wait for answers), `heartbeat_ms` 500, `delayed_ms` 1000, `leader_timeout_ms` 2000 (suspected; a silent leader starts an election), `election_answer_ms` 1000 (Bully: wait for ANSWER), `coordinator_wait_ms` 3000 (Bully: wait for COORDINATOR after an ANSWER), `retransmit_ms` 1000 (resend an unanswered MULTICAST, CLIENT_FORWARD or NACK), plus connect and reconnect values |
 
-`api_port` is already in the files but is not used until phase 6.
+`api_port` is the port of the node's own HTTP API (`0` turns it off). Open
+`http://127.0.0.1:8001/api/status` while node-a runs to see its state as JSON;
+`/api/messages` lists the messages it has delivered. There is no login: only
+use it in a network you trust.
 
 To run on two laptops, set `advertise_host` to the laptop's own LAN IP and put
 the other laptop's address in `seeds` as a fallback. Both laptops must allow
@@ -412,7 +499,8 @@ this on two machines yet; that is planned for phase 7.
 | `ModuleNotFoundError: dchat` or `pydantic` | Activate the venv and run the install command again. |
 | A node only prints `dialling ...` | The other node is not running yet. It connects as soon as it starts. |
 | `discovery finished: nobody answered` although others run | Broadcast is blocked (firewall, eduroam, VPN). Add a seed or use `--seed`. |
-| Two nodes both say they are leader for a long time | They cannot reach each other over TCP. Check firewall and `advertise_host`. (Bully cannot stop this during a network split; see progress.md, known limits.) |
+| Two nodes both say they are leader for a long time | They cannot reach each other over TCP. Check firewall and `advertise_host`. Only the one with a majority delivers messages; the other one logs `NO MAJORITY`. |
+| `NO MAJORITY` and nothing is delivered | This leader does not reach more than half of the known members (itself included). Start the missing nodes. A node remembers the members in its database, so a node that was once in a group of three does not work alone. For a fresh group, stop all nodes and delete `data/`. |
 | `ignored: old epoch` warnings | Normal right after a frozen or cut-off leader comes back: its messages are from an older epoch. They stop once it follows the new leader. |
 | Typed lines are not delivered | Did you start the node with `--chat NAME`? Nothing is delivered while fewer than a majority of the group view (2 of 3) are running; the message waits and is sent again. |
-| `conflicts with a message we hold` error | Two leaders numbered different messages with the same number. Phase 5 resolves this; for now, stop all nodes and delete `data/`. |
+| `conflicts with a committed message we hold` error | Two groups that never knew each other both delivered messages, and then met. Decide which history to keep and delete the other nodes' `.db` files. |

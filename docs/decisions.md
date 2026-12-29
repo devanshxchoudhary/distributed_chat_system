@@ -263,3 +263,65 @@ send each one as a chat message. Each line becomes a `ChatInput` event on the
 node's queue, like a network message, so it goes through the same one-at-a-
 time path the browser will use in phase 6. `scripts/order_check.py` uses the
 same option to send 300 messages through three real processes.
+
+## D18. Every stored message carries a stamp (28 Dec 2026)
+
+The stamp is `(epoch, rank)` of the leader that last sent us the message. It has two uses:
+
+- a new leader that gets two different messages under one number keeps the one with
+  the newer stamp;
+- after a leader change, a node counts a message as "I have it" only if it is committed
+  or has the present leader's stamp. A new leader therefore sends uncommitted
+  messages again under its own stamp, with their old numbers.
+
+Without the second rule, a leftover message of a dead leader could be counted towards the
+majority of a *different* message with the same number. Our random crash test fails in 133
+of 150 runs without it. The blueprint planned the pair (section 8); D14 had left the rank out.
+
+## D19. The group view and the last leader are saved (28 Dec 2026)
+
+This changes D14, which did not save them. Two things go wrong otherwise:
+
+- A node that restarts alone would think it is a group of one, and one of one is a
+  majority. With the saved members it knows it is one of three, and waits.
+- A node could report its state to a new leader, restart, forget that, and then help
+  the old leader. Now it refuses any leader older than the last one it followed.
+
+If the old leader is the only one it can reach, that leader is told about the newer epoch
+and has to win again above it.
+
+## D20. State collection asks everybody but needs only a majority (28 Dec 2026)
+
+STATE_QUERY goes to every connected node, not only to members of the view. The leader
+goes on when all of them have answered, or after 1 s with answers from a majority. Each
+report also names the members its sender knows, and the leader adds them. The group
+can only grow this way, so the majority never shrinks by accident.
+
+STATE_REPORT contains the messages themselves (blueprint: only the numbers, messages on
+request). That saves one round trip. Long reports come in batches, like SYNC_RESPONSE: at
+most 200 messages and 500 kB, so a frame never reaches the 1 MiB limit.
+
+## D21. A message stays in the outbox until it is delivered (28 Dec 2026)
+
+In phase 4 the sender forgot a message once the leader had numbered it. If the leader then
+crashed before a majority had it, the message was gone. Now CLIENT_ACK only stops the resending.
+The sender keeps the message until it is delivered on its own node, and sends it to every new
+leader. The unchanged `message_id` makes sure it is numbered only once.
+
+## D22. A network split is simulated inside the nodes (28 Dec 2026)
+
+`Connections.cut` is a set of node names. Everything to and from them is thrown away, while
+the TCP connections stay open. It works the same on Windows, macOS and Linux and needs no
+administrator rights, unlike firewall rules. Only heartbeats can notice it, as with a pulled
+cable. It can only be used when a node is started with `--allow-fault-commands`.
+
+## D23. A React demo page already in phase 5 (28 Dec 2026)
+
+React is the team's choice for all web pages; the master spec's "no React" no longer
+applies, and Node.js is only the build tool. The built page is committed (`web/dist`), so
+demo machines need only Python.
+
+The demo page is separate from the chat page of phase 6. `scripts/demo.py` starts
+and kills the node processes, which a node could not do for itself, and passes on what the
+nodes' HTTP API reports. The page and the script do no distributed work. FastAPI and
+Uvicorn, planned for phase 6, are therefore already used by `api/server.py`.

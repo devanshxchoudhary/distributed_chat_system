@@ -174,3 +174,43 @@ def test_bad_chat_payloads_are_refused(msg_type: MessageType, payload: dict[str,
     data["payload"] = payload
     with pytest.raises(InvalidMessage):
         parse_envelope(data)
+
+
+# -- phase 5 messages ----------------------------------------------------------------------------
+
+STORED = {"seq": 5, "epoch": 2, "leader_rank": 3, "message": CHAT}
+
+
+def test_recovery_messages_are_accepted() -> None:
+    good = {
+        MessageType.STATE_QUERY: {"from_seq": 5},
+        MessageType.STATE_REPORT: {
+            "from_seq": 5,
+            "committed_seq": 4,
+            "entries": [STORED],
+            "more": False,
+            "members": [],
+        },
+        MessageType.SYNC_REQUEST: {"after_seq": 0},
+        MessageType.SYNC_RESPONSE: {"entries": [{"seq": 1, "message": CHAT}], "committed_seq": 9},
+    }
+    for msg_type, payload in good.items():
+        env = make_envelope(msg_type, cluster="c", sender="node-c", epoch=1, payload=payload)
+        assert parse_envelope(env.model_dump(mode="json")) == env
+
+
+@pytest.mark.parametrize(
+    ("msg_type", "payload"),
+    [
+        (MessageType.STATE_QUERY, {"from_seq": 0}),  # numbers start at 1
+        (MessageType.STATE_REPORT, {"from_seq": 1, "entries": []}),  # committed_seq is missing
+        (MessageType.STATE_REPORT, {"from_seq": 1, "committed_seq": 0, "entries": [STORED] * 201}),
+        (MessageType.SYNC_REQUEST, {"after_seq": -1}),
+        (MessageType.SYNC_RESPONSE, {"entries": [{"seq": 1}], "committed_seq": 1}),
+    ],
+)
+def test_bad_recovery_payloads_are_refused(msg_type: MessageType, payload: dict[str, Any]) -> None:
+    data = make_envelope(msg_type, cluster="c", sender="node-a", epoch=0).model_dump(mode="json")
+    data["payload"] = payload
+    with pytest.raises(InvalidMessage):
+        parse_envelope(data)

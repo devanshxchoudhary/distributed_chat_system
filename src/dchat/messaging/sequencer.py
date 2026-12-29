@@ -23,11 +23,11 @@ class Sequencer:
         self.db = db
         self.last_seq = db.last_seq()  # the last number given out
 
-    def restart(self) -> None:
-        """We have just become leader: continue after the highest number we hold."""
-        self.last_seq = self.db.last_seq()
+    def continue_after(self, seq: int) -> None:
+        """We are a new leader and have collected the group's state: go on after ``seq``."""
+        self.last_seq = seq
 
-    def number(self, message: ChatMessage, epoch: int) -> tuple[int, bool]:
+    def number(self, message: ChatMessage, epoch: int, leader_rank: int = 0) -> tuple[int, bool]:
         """Give ``message`` the next number and save it. Returns (seq, is_new).
 
         For a duplicate, returns the number it already has and ``is_new`` False.
@@ -37,5 +37,5 @@ class Sequencer:
         if existing is not None:
             return existing, False
         self.last_seq += 1
-        self.db.insert(Entry(self.last_seq, epoch, message))
+        self.db.insert(Entry(self.last_seq, epoch, message, leader_rank))
         return self.last_seq, True

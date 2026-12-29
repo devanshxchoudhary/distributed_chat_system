@@ -28,24 +28,25 @@ We use no Raft, no Paxos and no library that already solves these problems.
 
 ## Current status
 
-**Phases 1 to 4 of 8 are done.** Right now the nodes find each other by UDP
-broadcast (or through TCP seeds where broadcast is blocked), connect over our
-own TCP protocol, elect a leader with the **Bully algorithm** (with epoch
-numbers), keep a numbered group view, and send heartbeats that mark every peer
-healthy, delayed, suspected or offline. When the leader is killed, a new one
-is elected in about 3 s (measured 20 of 20 times under 5 s).
+**Phases 1 to 5 of 8 are done.** The nodes find each other by UDP broadcast (or
+through TCP seeds), connect over our own TCP protocol, elect a leader with the
+**Bully algorithm**, and carry **chat messages** that the leader numbers and a
+**majority** stores before anyone sees them.
 
-Since phase 4 they also carry **chat messages**: the leader numbers every
-message, sends it to every node with **reliable multicast** (ACK, NACK,
-retransmission, duplicate detection), and every node delivers it only once a
-**majority** has saved it, strictly in number order. Each node keeps its
-history, uuid and epoch in its **own SQLite file**. Tested with 3 senders x 100
-messages on a network that loses 20% of all messages, and with real processes
-where a backup is killed with kill -9 mid-traffic.
+Since phase 5 the group also **recovers from crashes and network splits**:
 
-Not built yet: a new leader collecting the others' state before it numbers
-(phase 5), the "no majority" rule for a cut-off leader (phase 5), and the web
-page (phase 6). For now chat messages are typed into a node's terminal.
+- a new leader first asks the others what they have, so a message that users
+  have seen is never lost and never changes its number;
+- a node that comes back fetches everything it missed;
+- a leader that is cut off from the majority stops, and says so. Messages typed
+  there wait, and are delivered after the network is repaired.
+
+You can watch all of this in a browser: `python scripts/demo.py` starts three
+real nodes and a React page with guided demos.
+
+Not built yet: the real chat page (WebSocket, browser moves to another node when
+its node dies) and the full dashboard (phase 6), and the run on two laptops
+(phase 7).
 
 | Phase | What it builds | State |
 | --- | --- | --- |
@@ -53,15 +54,15 @@ page (phase 6). For now chat messages are typed into a node's terminal.
 | 1 | Project skeleton, config files, TCP framing, TCP connections with HELLO, logs, CI | **Done and tested** |
 | 2 | UDP discovery, group view, heartbeats, failure detection | **Done and tested** |
 | 3 | Bully leader election, epochs, takeover after syncing | **Done and tested** |
-| 4 | Sequencer, reliable multicast, total order, SQLite storage | **Done and tested (144 tests in total)** |
-| 5 | Crash recovery and catch-up of missed messages | Not started |
+| 4 | Sequencer, reliable multicast, total order, SQLite storage | **Done and tested** |
+| 5 | Crash recovery, network splits, catch-up of missed messages, live demo page | **Done and tested** |
 | 6 | React chat page and node dashboard | Not started |
 | 7 | Run on two laptops, collect evidence, report form | Not started |
 | 8 | Final release | Not started |
 
 Every requirement and its status: [docs/progress.md](docs/progress.md).
 
-## How phases 1 to 4 work, in short
+## How phases 1 to 5 work, in short
 
 ```
  node-a (rank 1)          node-b (rank 2)          node-c (rank 3)
@@ -106,6 +107,12 @@ Every requirement and its status: [docs/progress.md](docs/progress.md).
   number up to N, the leader sends COMMIT(N), and every node prints
   `DELIVER #N` in number order. A member that notices a gap sends NACK; the
   leader also resends anything not acknowledged within 1 s.
+- **Crash recovery (phase 5):** a new leader sends STATE_QUERY and waits for
+  STATE_REPORTs from a majority before it numbers anything. A restarted node
+  sends SYNC_REQUEST and gets the missed messages in batches of up to 200.
+- **Network split (phase 5):** both sides may elect a leader, but only the side
+  with a majority can number and deliver messages. Step by step, in simple
+  words: [docs/recovery.md](docs/recovery.md).
 
 ## Run it
 
@@ -127,7 +134,13 @@ print the same `group view N` line. Then start
 seeds, finds the others by UDP broadcast, syncs, and takes over as leader with
 epoch 2. Press Ctrl+C in node-d and node-c leads again about 3 seconds later.
 
-To chat, start each node in its own terminal with a user name, for example
+**See it in a browser** (three real nodes you can kill, restart and cut off):
+
+```bash
+python scripts/demo.py        # opens http://127.0.0.1:8000, Ctrl+C stops everything
+```
+
+To chat in terminals, start each node in its own terminal with a user name, for example
 `python scripts/start_node.py config/node-a.toml --chat alice`, and type lines:
 every terminal prints the same `DELIVER #N alice: ...` lines in the same order.
 `python scripts/order_check.py` checks 300 messages through three real nodes.
@@ -140,14 +153,15 @@ and config fields: [docs/running.md](docs/running.md).
 ruff check .            # lint
 ruff format --check .   # formatting
 mypy src                # type check
-pytest -v               # 144 automated tests, about 45 seconds
+pytest -v               # 196 automated tests, about 3 minutes
 
+python scripts/simulate_failure.py leader-crash   # also: backup-crash, partition, all-crash
 python scripts/failover_trial.py --runs 20   # kill the leader 20 times, about 3 minutes
 python scripts/order_check.py --kill node-a  # 300 messages, kill -9 a backup, about 6 seconds
 ```
 
 GitHub runs the same four checks on every pull request. What each test checks,
-plus fourteen manual checks to do before a demo: [docs/testing.md](docs/testing.md).
+plus nineteen manual checks to do before a demo: [docs/testing.md](docs/testing.md).
 
 ## Project layout
 
@@ -159,11 +173,13 @@ plus fourteen manual checks to do before a demo: [docs/testing.md](docs/testing.
 | `src/dchat/discovery/` | The group view (numbered member list) |
 | `src/dchat/election/` | Heartbeat failure detector, Bully election with epochs (`bully.py`) |
 | `src/dchat/messaging/` | Sequencer, hold-back queue, ACK bookkeeping and retransmission, outbox |
-| `src/dchat/replication/` | Primary-backup replication with majority commit (`primary_backup.py`) |
+| `src/dchat/replication/` | Primary-backup replication with majority commit (`primary_backup.py`), new-leader state collection (`recovery.py`) |
+| `src/dchat/api/` | A small HTTP API on each node: status, messages (`server.py`) |
 | `src/dchat/storage/` | Each node's own SQLite file (`database.py`) |
 | `src/dchat/node/` | Config loading, clock, node manager (event queue; the six node states) |
 | `src/dchat/monitoring/` | Console logs, JSON log files, event list |
-| `scripts/` | Start one node or several at once; time leader failover (`failover_trial.py`); check total order with real processes (`order_check.py`) |
+| `scripts/` | Start one node or several at once; time leader failover (`failover_trial.py`); check total order with real processes (`order_check.py`); one command per failure (`simulate_failure.py`); the browser demo (`demo.py`) |
+| `web/` | The React demo page. `web/dist/` is the built page, so running it needs no Node.js |
 | `tests/` | `unit/`, `election/`, `multicast/`, `network/` and `failure/` tests |
 | `docs/` | Guides, progress, design decisions, and test evidence (`docs/evidence/`) |
 
@@ -173,6 +189,7 @@ plus fourteen manual checks to do before a demo: [docs/testing.md](docs/testing.
 | --- | --- |
 | [docs/running.md](docs/running.md) | Setup, starting nodes, manual demo, logs, config fields |
 | [docs/testing.md](docs/testing.md) | Running the tests, what each one checks, manual checks |
+| [docs/recovery.md](docs/recovery.md) | How crash recovery and network splits work, in simple words, with worked examples |
 | [docs/progress.md](docs/progress.md) | Status of every phase and requirement |
 | [docs/decisions.md](docs/decisions.md) | Design decisions and why we made them |
 

@@ -1,6 +1,6 @@
 # How to test the project
 
-This page lists every check that exists today (phases 1 to 4). Do the setup in
+This page lists every check that exists today (phases 1 to 5). Do the setup in
 [running.md](running.md) first and activate the venv.
 
 ## 1. Run all checks (the same four as CI)
@@ -12,8 +12,8 @@ mypy src                # type checker (strict mode)
 pytest -v               # all automated tests
 ```
 
-Expected result on 14 Dec 2026: ruff and mypy report no problems, and pytest
-prints `144 passed` in about 45 seconds. (Two discovery tests are *skipped*
+Expected result on 28 Dec 2026: ruff and mypy report no problems, and pytest
+prints `196 passed` in about 3 minutes (`tests/failure` alone needs about 2). (Two discovery tests are *skipped*
 instead of passed on a machine where UDP broadcast cannot reach the machine
 itself, for example with no network at all. On GitHub they run.)
 
@@ -28,13 +28,14 @@ pytest tests/unit                         # fast tests of single pieces
 pytest tests/election                     # failure detector, Bully election, epochs, rejoin
 pytest tests/network                      # real TCP and UDP sockets inside one process
 pytest tests/multicast                    # sequencer, hold-back queue, majority, 20% loss (~1 s)
-pytest tests/failure                      # real nodes: chat history, leader kill, kill -9 of a backup
+pytest tests/failure                      # crashes, restarts, network splits (~2 min)
+DCHAT_RANDOM_RUNS=1000 pytest tests/failure/test_random_crashes.py    # 1,000 random runs (~3 min)
 DCHAT_FAILOVER_RUNS=20 pytest tests/failure/test_leader_takeover.py   # the kill 20 times (~3 min)
 pytest tests/unit/test_framing.py -v      # one file
 pytest -k reconnect -v                    # every test with "reconnect" in its name
 ```
 
-## 3. What the 144 tests check
+## 3. What the 196 tests check
 
 ### `tests/unit/test_framing.py` (9 tests): TCP framing
 
@@ -49,7 +50,7 @@ front of each JSON message. These tests check that:
 - a length above the limit is refused before reading the body, and we cannot send one either;
 - a peer that disconnects in the middle of a message gives a clear error.
 
-### `tests/unit/test_messages.py` (31 tests): message envelope
+### `tests/unit/test_messages.py` (37 tests): message envelope
 
 - a correct HELLO message is accepted;
 - every message type from our protocol design exists in the code;
@@ -68,7 +69,9 @@ front of each JSON message. These tests check that:
   messages are accepted, and 8 broken ones are refused: an empty message, a
   message over 2,000 characters, an unknown CLIENT_ACK status, number 0, an ACK
   without `stored_seq`, a backwards NACK, a NACK asking for over 200 numbers,
-  and a negative COMMIT.
+  and a negative COMMIT;
+- phase 5: correct STATE_QUERY, STATE_REPORT, SYNC_REQUEST and SYNC_RESPONSE
+  messages are accepted, and 5 broken ones are refused.
 
 ### `tests/unit/test_group_view.py` (6 tests): the group view (R5)
 
@@ -111,7 +114,7 @@ gives the same result every time.
 - a takeover election is not stopped by the old leader's HEARTBEAT or COORDINATOR;
 - a node that may not start an election yet (still syncing) only answers.
 
-### `tests/election/test_epochs.py` (7 tests): epochs (R9)
+### `tests/election/test_epochs.py` (9 tests): epochs (R9)
 
 - a newer epoch wins even from a lower rank; the rank only breaks a tie;
 - a claim from an older epoch is ignored and does not change the leader;
@@ -123,7 +126,10 @@ gives the same result every time.
 - **a frozen leader** (real sockets; it handles no events for a while) is
   replaced by node-b with a newer epoch; when it wakes up, its old-epoch
   HEARTBEAT is ignored by node-a, and it follows node-b, syncs, and takes over
-  again with an even newer epoch.
+  again with an even newer epoch;
+- after a restart a node accepts the leader it followed last, but no older one;
+- a leader that hears of a newer epoch wins again above it, instead of
+  announcing its old epoch.
 
 ### `tests/election/test_bully_rejoin.py` (3 tests): takeover only after syncing (R8)
 
@@ -137,7 +143,7 @@ node's own events.
 - **node-a (lowest rank) restarts:** it syncs and stays a backup; nobody
   holds an election and the epoch does not change.
 
-### `tests/unit/test_database.py` (5 tests): each node's SQLite file (R18)
+### `tests/unit/test_database.py` (8 tests): each node's SQLite file (R18)
 
 - a new file gets its tables, WAL mode and `synchronous=FULL` (a write is on
   disk before we send an ACK), and the folder is created if missing;
@@ -147,7 +153,10 @@ node's own events.
   refused insert leaves nothing behind;
 - replacing a message (a newer leader's message for an uncommitted number)
   happens in one transaction and frees the old number;
-- reading a range of messages and the highest number.
+- reading a range of messages and the highest number;
+- only committed messages and those from our present leader count as confirmed;
+- the group view and the last leader survive a restart;
+- a database from phase 4 is upgraded and keeps its messages.
 
 ### `tests/multicast/test_reliable.py` (9 tests): phase 4 acceptance (R11, R12)
 
@@ -173,23 +182,25 @@ clock (`tests/support/fake_chat_net.py`) that **loses 20% of all messages**
 - a message sent twice keeps its first number and is not saved twice;
 - numbering and the duplicate check go on correctly after a restart.
 
-### `tests/multicast/test_holdback.py` (5 tests): the hold-back queue (R12)
+### `tests/multicast/test_holdback.py` (4 tests): the hold-back queue (R12)
 
 - messages that arrive as 3, 1, 4 are delivered as 1, then 2, 3, 4 once 2 arrives;
 - nothing is delivered before it is committed, and nothing twice;
 - a commit number above what the node holds shows a gap (and the NACK range is limited);
-- after a restart the queue is rebuilt from the saved numbers;
-- removing a replaced message opens its gap again.
+- after a restart the queue is rebuilt from the saved numbers.
 
-### `tests/multicast/test_majority.py` (10 tests): majority commit (R13)
+### `tests/multicast/test_majority.py` (12 tests): majority commit (R13, R17)
 
 - the majority formula for 1 to 7 members (3 -> 2, 4 -> 3, 5 -> 3, 7 -> 4);
 - "committed up to N" needs a majority holding every number up to N;
-- a leader alone in a group of three numbers and saves a message but never
+- a leader whose backups have just gone numbers and saves a message but never
   commits or delivers it;
 - leader plus one backup is enough in a group of three;
 - a crashed member still counts in the group size: in a group of four, two
-  nodes are not enough, three are.
+  nodes are not enough, three are;
+- a leader without a majority for 2 s stops numbering; the message waits and is
+  numbered once a majority answers again;
+- a backup's message also waits while its leader has no majority.
 
 ### `tests/unit/test_config.py` (10 tests): config files
 
@@ -241,6 +252,70 @@ test uses its own cluster name and UDP port, so tests cannot hear each other.
 The phase 2 test "a silent leader is passed over" is replaced by the frozen
 leader test in `test_epochs.py`, because Bully now does that job.
 
+### `tests/failure/test_state_collection.py` (9 tests): a new leader collects state (R15)
+
+Whole nodes on an in-memory network with a fake clock (`tests/support/fake_cluster.py`).
+
+- merging the reports: the newer stamp wins, the history ends at the first number
+  nobody has, one message never counts twice, batches stay below the size limit;
+- **the example of [recovery.md](recovery.md):** the leader crashes when its message
+  has reached only one backup, and the *other* backup becomes leader. It learns the
+  message first, and the message keeps its number;
+- a message that only the crashed leader had was never shown; its number is used
+  again, and the sender sends the message again;
+- a new leader without reports from a majority numbers nothing;
+- all nodes crash, and the one with the oldest history starts first: it waits for a
+  second node and learns the missing message from it;
+- a restarted node does not help the older of two leaders.
+
+### `tests/failure/test_random_crashes.py` (20 tests): random crashes and splits
+
+The strictest test we have. Each run plays 40 seconds of random kill -9, restarts,
+network splits, lost and late messages in a group of 3 or 5 nodes, while users keep typing.
+Then everything is repaired. It checks **at every delivery** that no two nodes
+ever show different messages under one number, and at the end that nothing was lost,
+doubled or reordered. 20 random seeds run by default; on 28 Dec 2026 we also ran
+seeds 1 to 1,000 on the final code: all passed.
+
+To see that the test can fail, we switched off the safety rules one by one
+in a copy of the code and ran 150 seeds each. It failed every time:
+
+| Rule switched off | Runs that failed |
+| --- | --- |
+| New leader does not wait for a majority of reports | 135 of 150 |
+| Leftovers of an older leader count as confirmed | 133 of 150 |
+| A restarted node forgets the group's members | 85 of 150 |
+| Newer stamps do not win when reports are merged | 59 of 150 |
+| The sender forgets a message as soon as it is numbered | 58 of 150 |
+| A restarted node forgets which leader it followed | 10 of 150 |
+| Nothing switched off | 0 of 150 |
+
+### `tests/failure/test_restart.py` (2 tests): catching up (R16)
+
+Real TCP, three nodes in one process.
+
+- a backup that missed 450 messages fetches them with SYNC_REQUEST in batches;
+- all three nodes stop and start again: the history is still there and the
+  numbering goes on.
+
+### `tests/failure/test_partition.py` (2 tests): network split 2 + 1 (R17)
+
+Real TCP, three nodes in one process. Once the leader is alone, once a backup.
+The single node delivers and numbers nothing and reports no majority; the other
+two go on. After the repair all three have the same history, including the message
+that waited on the small side.
+
+### `tests/failure/test_simulate_failure.py` (4 tests): phase 5 acceptance
+
+Runs the four scenarios of `scripts/simulate_failure.py` with real processes and
+kill -9: `leader-crash`, `backup-crash`, `partition` and `all-crash`.
+
+### `tests/network/test_api.py` (3 tests): the HTTP API of a node
+
+- status, sending a message and reading it back; an empty message is refused;
+- the split command answers 403 unless the node was started with `--allow-fault-commands`;
+- a port that is already in use gives an error at start.
+
 ### `tests/failure/test_leader_takeover.py` (1 test): phase 3 acceptance (R7)
 
 Runs `scripts/failover_trial.py` once: three real node processes with the real
@@ -259,7 +334,7 @@ Three nodes inside one process with real sockets and short time-outs.
   order, and all three databases hold the full history (R14);
 - a backup is stopped, 5 messages are sent without it, and it is started
   again: it keeps its uuid and its old history from SQLite, and catches up
-  on the 5 it missed;
+  on the 5 it missed (with SYNC_REQUEST since phase 5);
 - the epoch is saved: the leader restarted alone reads it from its file and
   wins with the next epoch, without any peer to learn it from;
 - the highest node comes back after missing 5 messages: it fetches them
@@ -301,14 +376,18 @@ Do these by hand before a demo. Each one takes about a minute.
 | M11 | Chat in three terminals: [running.md section 9](running.md#9-demo-chat-messages-in-one-order-on-every-node) | every terminal prints the same `DELIVER #N user: text` lines in the same order |
 | M12 | Ctrl+C the leader while chatting, type a line, then restart it: [running.md section 10](running.md#10-demo-the-leader-crashes-while-people-chat) | the line typed during the election is delivered with the next number; the restarted node prints `gap: missing ...; NACK`, `in sync ... messages up to #N`, then takes over |
 | M13 | `python scripts/order_check.py` and `python scripts/order_check.py --kill node-a` | `ok: all three nodes stored and delivered the same 300 messages ...` both times |
-| M14 | Start all three with `--chat` (M11), wait for `group view 3`, Ctrl+C node-a and node-b, type a line in node-c | node-c prints `numbered #N` but no `DELIVER`: 1 of the 3 members in the view is not a majority. Start node-b again: about 1 s later both print `DELIVER #N`. (A node started alone forms a group of one and delivers at once: the majority counts the members of the group view, and crashed members stay in it.) |
+| M14 | Start all three with `--chat` (M11), wait for `in sync`, Ctrl+C node-a and node-b, wait 3 s, type a line in node-c | node-c prints `NO MAJORITY` and does not number the line. Start node-b again: the line is numbered, and both print `DELIVER #N` |
+| M15 | `python scripts/demo.py`, guided demo **Leader crash**: [running.md section 12](running.md#12-the-browser-demo-kill-restart-and-cut-off-nodes) | all 5 steps get a tick; node-b leads about 3 s after the kill; at the end all three rows look the same |
+| M16 | Guided demo **Missed messages** | the row of node-a stops during the ten messages and fills up after its restart |
+| M17 | Guided demo **Network split** | node-c shows `Leader, no majority` and 1 waiting message; after the repair all three rows look the same |
+| M18 | `python scripts/simulate_failure.py leader-crash`, then `backup-crash`, `partition`, `all-crash` | each ends with `ok: ...` |
+| M19 | While node-a runs, open `http://127.0.0.1:8001/api/status` | its role, epoch, leader and message numbers as JSON |
 
 ## 5. Not testable yet
 
-The new leader's state collection (STATE_QUERY), SYNC_REQUEST catch-up and the
-browser interface are not built, so there is nothing to test for them. The
-network-split demo (2 + 1 nodes over real TCP, only the majority side may
-deliver) is planned for phase 5; the majority rule itself is tested in
-`tests/multicast/test_majority.py`. Discovery and the election
-on two physical laptops have not been tried yet (phase 7). See
-[progress.md](progress.md) for the plan.
+- The chat page over WebSocket, with a browser that moves to another node, is not built (phase 6).
+- The demo page has no automated browser test. We clicked through its three
+  guided demos with a scripted browser (Playwright) on 28 Dec 2026, and all 12 steps
+  were ticked. A test for this in CI comes with the chat page in phase 6.
+- Nothing has been tried on two physical laptops yet, including a real network
+  split between them (phase 7).

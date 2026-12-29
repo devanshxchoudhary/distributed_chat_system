@@ -21,7 +21,7 @@ facts in one place (see the ``role`` property), so it can never disagree with th
 ``syncing``
     Follows a leader but is not in that leader's group view yet, or still
     lacks messages the leader has committed. Sends JOIN_REQUEST until it is in
-    the view, and NACK for missing messages. Then it is in sync -> ``backup``.
+    the view, and SYNC_REQUEST for what it missed. Then it is in sync -> ``backup``.
     If its own rank is higher than the leader's, it now starts an election and
     takes over (R8), so it never leads with an old history.
 ``backup``
@@ -32,14 +32,17 @@ facts in one place (see the ``role`` property), so it can never disagree with th
     The two phases of a Bully election (``election/bully.py``).
 ``leader``
     Won the election. Owns the group view, adds members on JOIN_REQUEST,
-    sends GROUP_VIEW on every change and HEARTBEAT every 500 ms. Numbers,
-    multicasts and commits chat messages (``replication/primary_backup.py``).
+    sends GROUP_VIEW on every change and HEARTBEAT every 500 ms. First collects
+    the group's state (``replication/recovery.py``), then numbers, multicasts and
+    commits chat messages (``replication/primary_backup.py``). Without answers
+    from a majority it stays leader but numbers nothing.
 
 Epochs (R9): COORDINATOR, HEARTBEAT, GROUP_VIEW, MULTICAST and COMMIT from a
 leader older than the one we follow are ignored, and the log says so.
 
 Storage (R18): the node opens its own SQLite file (``db_path``) at start. Its
-uuid and the highest epoch it has seen are kept there, so both survive a restart.
+uuid, the highest epoch it has seen, the last leader it followed and the group's
+members are kept there, so all of them survive a restart.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from dchat.api.server import ApiServer, make_app
 from dchat.discovery.group_view import GroupView
 from dchat.election.bully import Bully
 from dchat.election.heartbeat import FailureDetector, HeartbeatTimer
@@ -87,6 +91,10 @@ from dchat.protocol.messages import (
     MulticastPayload,
     NackPayload,
     PeerStatus,
+    StateQueryPayload,
+    StateReportPayload,
+    SyncRequestPayload,
+    SyncResponsePayload,
     make_envelope,
 )
 from dchat.protocol.validation import payload_as
@@ -114,17 +122,24 @@ class UdpReceived:
 
 @dataclass(frozen=True)
 class ChatInput:
-    """The local user typed a chat message (from the terminal now, a browser in phase 6)."""
+    """A user of this node sent a chat message (from its terminal or through the HTTP API)."""
 
     username: str
     content: str
+    message_id: str
 
 
 NodeEventT = NetEvent | UdpReceived | ChatInput | Tick
 
 
 class NodeManager:
-    def __init__(self, config: NodeConfig, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        config: NodeConfig,
+        clock: Clock | None = None,
+        *,
+        allow_fault_commands: bool = False,
+    ) -> None:
         self.config = config
         self.clock = clock or MonotonicClock()
         self.db = Database(config.db_path, config.node_id)  # this node's own SQLite file
@@ -158,10 +173,18 @@ class NodeManager:
                 on_reply=lambda env, addr: self.put_event(UdpReceived(env, addr)),
             )
 
+        self.api: ApiServer | None = None  # HTTP for the demo page and scripts (phase 5)
+        if config.api_port:
+            app = make_app(self, allow_fault_commands=allow_fault_commands)
+            self.api = ApiServer(app, config.bind_host, config.api_port)
+
         # Phase 2 state.
         self.view = GroupView()
         self._view_epoch = -1  # the epoch of the leader that sent us our current view
-        self.highest_view_seen = 0  # the highest view number any node has told us about
+        # The members we knew before a restart, all offline until we hear from them, so a
+        # node that restarts alone still knows it is not a majority (phase 5).
+        self.highest_view_seen, saved_members = self.db.load_view()
+        self.view.learn(saved_members)
         self.detector = FailureDetector(
             delayed_after=t.delayed_ms / 1000, suspected_after=t.leader_timeout_ms / 1000
         )
@@ -185,8 +208,10 @@ class NodeManager:
             coordinator_timeout=t.coordinator_wait_ms / 1000,
             log=self.log,
             save_epoch=self.db.save_epoch,
+            save_leader=self.db.save_leader,
         )
-        self.bully.saw_epoch(saved.epoch)  # never pick an epoch we used before a restart
+        # Never pick an epoch we used before a restart, never follow an older leader again.
+        self.bully.restore(saved.leader_epoch, saved.leader_rank, saved.epoch)
         self.old_epoch_ignored = 0  # how many messages from an older epoch we dropped
         self._old_epoch_logged: set[tuple[str, int]] = set()  # log each old leader only once
 
@@ -196,16 +221,21 @@ class NodeManager:
             self.db,
             send=self._send_payload,
             leader=lambda: self.leader_id,
-            epoch=lambda: self.epoch,
+            stamp=lambda: (self.bully.epoch, self.bully.leader_rank),
             members=lambda: list(self.view.members),
-            reachable=self.conns.is_up,
+            reachable=lambda node_id: self.conns.is_up(node_id),
             on_deliver=self._on_deliver,
+            connected=lambda: self.conns.up_peers(),
+            known_members=self._known_members,
+            on_recovered=self._on_recovered,
             retransmit_after=t.retransmit_ms / 1000,
+            majority_timeout=t.leader_timeout_ms / 1000,
             log=self.log,
         )
         # The last messages delivered in this run, for the tests (phase 6 shows them in browsers).
         self.delivered: deque[Entry] = deque(maxlen=10_000)
 
+        self._leader_has_majority = False  # what our leader's last HEARTBEAT said (phase 5)
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -268,6 +298,10 @@ class NodeManager:
         """
         return self.conns.up_ranks()
 
+    def _known_members(self) -> list[MemberInfo]:
+        """Everybody we know, ourselves included, for our STATE_REPORT."""
+        return sorted([*self.view.others(self.node_id), self.me()], key=lambda m: m.rank)
+
     def make_hello(self) -> Envelope:
         me = self.me()
         hello = HelloPayload(
@@ -288,10 +322,23 @@ class NodeManager:
             self.log.error("event queue full; dropped %s", type(event).__name__)
 
     def status(self) -> dict[str, Any]:
-        """A snapshot for tests now, and for the dashboard's /status in phase 6."""
+        """A snapshot for the tests and for ``GET /api/status``."""
+        now = self.clock.now()
+        role = self.role
+        r = self.replicator
+        if role == "leader":
+            can_deliver = r.may_number(now)
+        else:  # a backup only knows what its leader last told it
+            fresh = self._leader_status == "healthy" and self._synced
+            can_deliver = role == "backup" and fresh and self._leader_has_majority
         return {
             "node_id": self.node_id,
-            "role": self.role,
+            "rank": self.config.rank,
+            "role": role,
+            "majority": can_deliver,
+            "collecting_state": r.collector is not None,
+            "waiting_messages": len(r.outbox),
+            "cut_off_from": sorted(self.conns.cut),
             "leader": self.leader_id,
             "epoch": self.epoch,
             "view_id": self.view.view_id,
@@ -303,12 +350,38 @@ class NodeManager:
             "delivered_seq": self.replicator.delivered_seq,
         }
 
-    def submit(self, username: str, content: str) -> None:
-        """A local user sends a chat message. Safe to call from any thread via the queue."""
-        self.put_event(ChatInput(username, content))
+    def submit(self, username: str, content: str) -> str:
+        """A local user sends a chat message. Returns the message_id it will have."""
+        message_id = str(uuid.uuid4())
+        self.put_event(ChatInput(username, content, message_id))
+        return message_id
+
+    def messages_after(self, seq: int, limit: int) -> list[dict[str, Any]]:
+        """Delivered messages with a number above ``seq``, for the HTTP API."""
+        return [
+            {
+                "seq": e.seq,
+                "message_id": e.message.message_id,
+                "username": e.message.username,
+                "content": e.message.content,
+                "client_ts": e.message.client_ts,
+            }
+            for e in self.db.entries(seq + 1, self.replicator.delivered_seq, limit)
+        ]
+
+    def cut_off_from(self, node_ids: set[str]) -> None:
+        """Simulate a network split: from now on we cannot reach these nodes (empty = healed)."""
+        self.conns.cut = node_ids - {self.node_id}
+        self.log.warning(
+            "SIMULATED NETWORK SPLIT: cut off from %s",
+            ", ".join(sorted(self.conns.cut)) or "nobody (healed)",
+            extra={"event": "simulated_split"},
+        )
 
     # -- lifecycle ----------------------------------------------------------------------------
     async def start(self) -> None:
+        if self.api is not None:
+            await self.api.start()
         self.tcp_port = await self.conns.start(lambda port: f"{self.config.advertise_host}:{port}")
         if self.udp is not None:
             await self.udp.start()
@@ -332,10 +405,7 @@ class NodeManager:
             self.bully.highest_epoch_seen,
             extra={"event": "database_opened"},
         )
-        r.deliver_saved()
-        now = self.clock.now()
-        self._discover_started = now
-        self._next_discover = now
+        self.begin(self.clock.now())
         loop = asyncio.get_running_loop()
         self._tasks = [
             loop.create_task(self._event_loop(), name="events"),
@@ -343,6 +413,14 @@ class NodeManager:
         ]
         for seed in self.config.seeds:
             self.conns.dial(seed)
+        for member in self.view.others(self.node_id):
+            self.conns.dial(member.tcp_addr)  # who we knew before a restart
+
+    def begin(self, now: float) -> None:
+        """The part of starting that needs no sockets (the simulation tests use it too)."""
+        self.replicator.deliver_saved()
+        self._discover_started = now
+        self._next_discover = now
 
     async def stop(self) -> None:
         self.log.info("shutting down", extra={"event": "node_stopping"})
@@ -351,6 +429,8 @@ class NodeManager:
         for task in self._tasks:
             with suppress(asyncio.CancelledError):
                 await task
+        if self.api is not None:
+            await self.api.stop()
         if self.udp is not None:
             await self.udp.stop()
         await self.conns.stop()
@@ -396,6 +476,7 @@ class NodeManager:
                 )
                 self.events.add("peer_up", peer=hello.node_id, rank=hello.rank)
                 self.detector.heard(hello.node_id, now)
+                self.replicator.acks.forget(hello.node_id)  # it may have restarted
                 if self.role == "discovering":
                     # The TCP half of discovery: ask every node we reach (a seed, or a
                     # node that dialled us) the same question we broadcast on UDP.
@@ -411,14 +492,17 @@ class NodeManager:
                 self._on_message(env, now, udp_from=None)
             case UdpReceived(env, addr):
                 self._on_message(env, now, udp_from=addr)
-            case ChatInput(username, content):
-                self._on_chat_input(username, content, now)
+            case ChatInput(username, content, message_id):
+                self._on_chat_input(username, content, message_id, now)
             case Tick():
                 self._on_tick(now)
 
     def _on_message(self, env: Envelope, now: float, udp_from: Addr | None) -> None:
         if env.cluster != self.config.cluster or env.sender == self.node_id:
             return  # another cluster on the same network, or our own broadcast
+        if env.sender in self.conns.cut:
+            return  # a simulated network split (see Connections.cut)
+        self.bully.saw_epoch(env.epoch)  # so our next epoch is above every epoch in use
         if udp_from is None:
             self.detector.heard(env.sender, now)  # any TCP message shows the peer is alive
         match env.type:
@@ -447,10 +531,13 @@ class NodeManager:
                 | MessageType.ACK
                 | MessageType.NACK
                 | MessageType.COMMIT
+                | MessageType.STATE_QUERY
+                | MessageType.STATE_REPORT
+                | MessageType.SYNC_REQUEST
+                | MessageType.SYNC_RESPONSE
             ):
                 self._on_chat_message(env, now)
             case _:
-                # Phase 5 adds handlers here (STATE_QUERY, SYNC_REQUEST, ...).
                 self.log.debug("%s from %s: no handler yet", env.type, env.sender)
 
     def _on_tick(self, now: float) -> None:
@@ -562,16 +649,14 @@ class NodeManager:
         self.highest_view_seen = max(self.highest_view_seen, reply.view_id)
         self.bully.saw_epoch(env.epoch)
         leader_rank = next((m.rank for m in reply.members if m.node_id == reply.leader_id), None)
+        if reply.leader_id == self.node_id:
+            return  # they still follow us from before our restart; we must be elected again
         if reply.leader_id is not None and leader_rank is not None:
             # The replier follows this leader, so its envelope carries that leader's epoch.
             self._leader_named_in_reply = (reply.leader_id, leader_rank, env.epoch)
-            # Start from the cluster's view, so the numbering continues and members
-            # that are offline right now are not forgotten.
-            if reply.view_id > 0:
-                view = GroupViewPayload(
-                    view_id=reply.view_id, leader_id=reply.leader_id, members=reply.members
-                )
-                self.view.accept(view)
+        # Members that are offline right now are not forgotten. We only add: the reply must
+        # not make the group we know smaller, or the majority would shrink.
+        self.view.learn(m for m in reply.members if m.node_id != self.node_id)
 
     # -- Bully election and epochs (R7, R8, R9) ------------------------------------------------
     def _on_election(self, env: Envelope, now: float) -> None:
@@ -588,7 +673,10 @@ class NodeManager:
                 answer = AnswerPayload(rank=self.config.rank)
                 self._send_payload(env.sender, MessageType.ANSWER, answer)
             return
-        self.bully.on_election(now, env.sender, rank, may_start=self.role != "syncing")
+        # While syncing we leave the election to others (R8), unless our own leader asks:
+        # then it does not lead any more, and waiting for it would block everybody.
+        may_start = self.role != "syncing" or env.sender == self.leader_id
+        self.bully.on_election(now, env.sender, rank, may_start=may_start)
 
     def _on_answer(self, env: Envelope, now: float) -> None:
         payload_as(env, AnswerPayload)  # checked, but the sender is all we need
@@ -662,7 +750,6 @@ class NodeManager:
     def _become_leader(self, now: float) -> None:
         """We won the election: take over the group view and announce it."""
         self._synced = True
-        self.replicator.become_leader()
         self.events.add("became_leader", epoch=self.epoch)
         self.view.take_over(self.me(), self.highest_view_seen)
         self._view_epoch = self.epoch
@@ -672,13 +759,24 @@ class NodeManager:
                 self.detector.heard(member.node_id, now)  # silence counts from now
         self.heartbeats.reset()
         self._install_and_send(f"won the election, epoch {self.epoch}")
+        self.replicator.become_leader(now)  # collects the group's state first (R15)
+
+    def _on_recovered(self, reported: list[MemberInfo], now: float) -> None:
+        """State collected: whoever the reports named belongs to the group, so add them."""
+        if self.view.learn(m for m in reported if m.node_id != self.node_id):
+            for member in self.view.others(self.node_id):
+                self.conns.dial(member.tcp_addr)
+                self.detector.watch(member.node_id, now)
+            self.view.view_id += 1
+            self._install_and_send("members named in the state reports")
+        self.events.add("state_collected", next_seq=self.replicator.sequencer.last_seq + 1)
 
     def _sync_tick(self, now: float) -> None:
         """Syncing: are we in our leader's group view yet? Then we are in sync (R8).
 
         "In sync" means: we follow the leader's epoch, its group view includes us,
-        and (phase 4) we hold every message it has committed. Missing messages are
-        fetched with NACK; phase 5 adds SYNC_REQUEST and new-leader state collection.
+        and we hold every message it has committed. The replicator fetches missing
+        ones with SYNC_REQUEST (R16).
         """
         leader = self.leader_id
         joined = (
@@ -691,7 +789,7 @@ class NodeManager:
                 self._send_join(now)
             return
         if not self.replicator.caught_up:
-            return  # phase 4: still fetching missed messages by NACK (see replicator.tick)
+            return  # still fetching what we missed (see replicator.tick)
         self._synced = True
         self.log.info(
             "in sync with leader %s (epoch %d, view %d, messages up to #%d)",
@@ -710,13 +808,15 @@ class NodeManager:
     def _install_and_send(self, why: str) -> None:
         """Leader only: log the new view and send it to every member."""
         self.highest_view_seen = max(self.highest_view_seen, self.view.view_id)
-        self._log_view(why)
+        self._record_view(why)
         out = self.envelope(MessageType.GROUP_VIEW, self.view.payload())
         for member in self.view.sorted_members():
             if member.node_id != self.node_id:
                 self.conns.send(member.node_id, out)
 
-    def _log_view(self, why: str) -> None:
+    def _record_view(self, why: str) -> None:
+        """A new view is in force: save it, log it."""
+        self.db.save_view(self.view.view_id, self.view.sorted_members())  # phase 5
         self.log.info(
             "group view %d (leader %s, %s): %s",
             self.view.view_id,
@@ -742,6 +842,7 @@ class NodeManager:
             uuid=me.uuid,
             tcp_addr=me.tcp_addr,
             api_port=me.api_port,
+            last_seq=self.replicator.stored_seq,
         )
         self.conns.send(self.leader_id, self.envelope(MessageType.JOIN_REQUEST, join))
         self._last_join_sent = now
@@ -778,7 +879,7 @@ class NodeManager:
         # The first view from a leader's epoch always replaces a view from an older epoch.
         if self.view.accept(view, force=self._view_epoch != env.epoch):
             self._view_epoch = env.epoch
-            self._log_view(f"from {env.sender}")
+            self._record_view(f"from {env.sender}")
             for member in view.members:
                 if member.node_id != self.node_id:
                     self.conns.dial(member.tcp_addr)  # every node keeps a link to every member
@@ -803,6 +904,7 @@ class NodeManager:
                     view_id=self.view.view_id,
                     rank=self.config.rank,
                     committed_seq=self.replicator.committed_seq,  # repeats COMMIT (R11)
+                    majority=self.replicator.may_number(now),
                 ),
             )
             for node_id in self.conns.up_peers():
@@ -812,6 +914,9 @@ class NodeManager:
         """Every role except leader: watch the leader, sync, and start an election if needed."""
         leader = self.leader_id
         if leader is None:
+            if self.bully.phase == "idle":
+                # The leader we were told about is older than one we followed before (R9).
+                self.bully.start_election(now, "no leader we may follow")
             return
         if self.role == "syncing":
             self._sync_tick(now)
@@ -842,6 +947,7 @@ class NodeManager:
         # older means a deposed leader that has not noticed yet, so we ignore it (R9).
         if not self._on_claim(env.sender, beat.rank, env.epoch, now, "HEARTBEAT"):
             return
+        self._leader_has_majority = beat.majority
         self.replicator.on_commit(beat.committed_seq, now)  # a lost COMMIT is repaired here
         ack = HeartbeatAckPayload(
             view_id=self.view.view_id,
@@ -866,10 +972,10 @@ class NodeManager:
             self.conns.send(env.sender, self.envelope(MessageType.GROUP_VIEW, self.view.payload()))
 
     # -- chat messages: sequencer, reliable multicast, delivery (R10 to R14) -------------------
-    def _on_chat_input(self, username: str, content: str, now: float) -> None:
+    def _on_chat_input(self, username: str, content: str, message_id: str, now: float) -> None:
         message = ChatMessage(
-            message_id=str(uuid.uuid4()),
-            client_id=f"terminal-{self.node_id}",
+            message_id=message_id,
+            client_id=f"user-{self.node_id}",
             username=username,
             content=content,
             client_ts=time.time(),
@@ -877,29 +983,47 @@ class NodeManager:
         self.replicator.submit(message, now)
 
     def _on_chat_message(self, env: Envelope, now: float) -> None:
-        """Route the six phase 4 messages to the replicator, after the epoch checks (R9)."""
+        """Route chat and recovery messages to the replicator, after the epoch checks (R9)."""
         r = self.replicator
         match env.type:
             case MessageType.CLIENT_FORWARD:
                 r.on_client_forward(env.sender, payload_as(env, ClientForwardPayload), now)
             case MessageType.CLIENT_ACK:
                 r.on_client_ack(payload_as(env, ClientAckPayload))
-            case MessageType.MULTICAST | MessageType.COMMIT:
+            case (
+                MessageType.MULTICAST
+                | MessageType.COMMIT
+                | MessageType.STATE_QUERY
+                | MessageType.SYNC_RESPONSE
+            ):
                 # Only from the leader we follow, in its epoch.
                 if env.epoch < self.epoch:
                     self._ignore_old_epoch(env.sender, env.type, env.epoch)
                 elif env.sender != self.leader_id or env.epoch != self.epoch:
                     self.log.debug("%s from %s ignored (not our leader)", env.type, env.sender)
                 elif env.type is MessageType.MULTICAST:
-                    r.on_multicast(env.sender, env.epoch, payload_as(env, MulticastPayload), now)
+                    r.on_multicast(env.sender, payload_as(env, MulticastPayload), now)
+                elif env.type is MessageType.STATE_QUERY:
+                    r.on_state_query(env.sender, payload_as(env, StateQueryPayload))
+                elif env.type is MessageType.SYNC_RESPONSE:
+                    r.on_sync_response(env.sender, payload_as(env, SyncResponsePayload), now)
                 else:
                     r.on_commit(payload_as(env, CommitPayload).up_to_seq, now)
-            case MessageType.ACK | MessageType.NACK:
+            case (
+                MessageType.ACK
+                | MessageType.NACK
+                | MessageType.STATE_REPORT
+                | MessageType.SYNC_REQUEST
+            ):
                 # Only to a leader, from a member that follows us in our epoch.
                 if self.role != "leader" or env.epoch != self.epoch:
                     self.log.debug("%s from %s ignored (not for this epoch)", env.type, env.sender)
                 elif env.type is MessageType.ACK:
                     r.on_ack(env.sender, payload_as(env, AckPayload).stored_seq, now)
+                elif env.type is MessageType.STATE_REPORT:
+                    r.on_state_report(env.sender, payload_as(env, StateReportPayload), now)
+                elif env.type is MessageType.SYNC_REQUEST:
+                    r.on_sync_request(env.sender, payload_as(env, SyncRequestPayload), now)
                 else:
                     r.on_nack(env.sender, payload_as(env, NackPayload))
 

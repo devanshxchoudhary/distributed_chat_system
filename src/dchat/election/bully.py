@@ -73,6 +73,7 @@ class Bully:
         coordinator_timeout: float = 3.0,
         log: logging.LoggerAdapter[logging.Logger] | logging.Logger | None = None,
         save_epoch: Callable[[int], None] | None = None,
+        save_leader: Callable[[int, int], None] | None = None,
     ) -> None:
         self.node_id = node_id
         self.rank = rank
@@ -82,6 +83,7 @@ class Bully:
         self.coordinator_timeout = coordinator_timeout
         self.log = log or logging.getLogger(f"dchat.bully.{node_id}")
         self._save_epoch = save_epoch or (lambda epoch: None)  # phase 4: SQLite
+        self._save_leader = save_leader or (lambda epoch, rank: None)  # phase 5: SQLite
 
         self.phase: Phase = "idle"
         self.leader_id: str | None = None  # the leader we follow (or ourselves)
@@ -94,6 +96,15 @@ class Bully:
     @property
     def is_leader(self) -> bool:
         return self.leader_id == self.node_id
+
+    def restore(self, epoch: int, leader_rank: int, highest_epoch_seen: int) -> None:
+        """After a restart (phase 5): what we knew before, read from SQLite.
+
+        We do not follow anybody yet, but we refuse leaders older than the last one we
+        followed. That leader itself (the same epoch and rank) is accepted again.
+        """
+        self.epoch, self.leader_rank = epoch, leader_rank
+        self.highest_epoch_seen = highest_epoch_seen
 
     # -- starting an election -------------------------------------------------------------------
     def start_election(self, now: float, why: str) -> None:
@@ -132,7 +143,11 @@ class Bully:
             extra={"event": "election_received", "peer": sender},
         )
         self._send(sender, MessageType.ANSWER, AnswerPayload(rank=self.rank))
-        if self.is_leader:
+        if self.is_leader and self.phase == "idle" and self.highest_epoch_seen > self.epoch:
+            # Somebody was elected after us and is gone again, so the asker refuses our old
+            # epoch. Win again with a newer one instead of repeating the old one (phase 5).
+            self.start_election(now, f"epoch {self.highest_epoch_seen} was used after ours")
+        elif self.is_leader:
             # We already lead: tell it again instead of holding a new election.
             self._send(sender, MessageType.COORDINATOR, CoordinatorPayload(rank=self.rank))
         elif self.phase == "idle" and may_start:
@@ -172,9 +187,14 @@ class Bully:
             # We are alive, higher, and already electing: we will win with an epoch above
             # this one (we just saw it), and everyone then follows us. That is Bully.
             return "lower"
-        if not is_newer(epoch, sender_rank, self.epoch, self.leader_rank):
+        back_again = self.leader_id is None and (epoch, sender_rank) == (
+            self.epoch,
+            self.leader_rank,
+        )  # we restarted, and the leader we followed before is still there
+        if not back_again and not is_newer(epoch, sender_rank, self.epoch, self.leader_rank):
             return "old"
         self.leader_id, self.leader_rank, self.epoch = sender, sender_rank, epoch
+        self._save_leader(epoch, sender_rank)  # on disk before we answer it
         self.phase = "idle"
         return "new"
 
@@ -202,6 +222,7 @@ class Bully:
         self.epoch = max(self.epoch, self.highest_epoch_seen) + 1
         self.saw_epoch(self.epoch)  # saved to disk before anyone hears of it
         self.leader_id, self.leader_rank = self.node_id, self.rank
+        self._save_leader(self.epoch, self.rank)
         self.phase = "idle"
         peers = sorted(self._peers())
         self.log.info(

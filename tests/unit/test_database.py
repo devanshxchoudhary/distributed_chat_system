@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dchat.protocol.messages import ChatMessage
+from dchat.protocol.messages import ChatMessage, MemberInfo
 from dchat.storage.database import Database, Entry
 
 
@@ -56,15 +56,68 @@ def test_replace_swaps_a_message_in_one_transaction() -> None:
     db = Database(":memory:", "node-a")
     db.insert(entry(1, "old", epoch=1))
     db.insert(entry(2, "moved", epoch=1))
-    freed = db.replace(entry(1, "moved", epoch=2))  # "moved" now has number 1
-    assert freed == [2]
+    db.replace([entry(1, "moved", epoch=2)])  # "moved" now has number 1, and 2 is free
     assert [(e.seq, e.message.message_id, e.epoch) for e in db.entries()] == [(1, "moved", 2)]
 
 
-def test_entries_and_seqs_after() -> None:
+def test_entries_and_last_seq() -> None:
     db = Database(":memory:", "node-a")
     for seq in (1, 2, 4):
         db.insert(entry(seq, f"m{seq}"))
     assert [e.seq for e in db.entries(2, 4)] == [2, 4]
-    assert db.seqs_after(1) == [2, 4]
+    assert [e.seq for e in db.entries(1, limit=2)] == [1, 2]
     assert db.last_seq() == 4
+
+
+def test_only_committed_or_our_leaders_messages_are_confirmed() -> None:
+    """Phase 5: a leftover of an older leader stays on disk but does not count."""
+    db = Database(":memory:", "node-a")
+    db.insert(entry(1, "m1", epoch=1))  # committed
+    db.insert(entry(2, "m2", epoch=1))  # from the old leader, never committed
+    db.insert(Entry(3, 2, entry(3, "m3").message, leader_rank=2))  # from our leader
+    db.insert(Entry(4, 2, entry(4, "m4").message, leader_rank=3))  # same epoch, other leader
+    assert db.confirmed_after(0, 1, (2, 2)) == [1, 3]
+
+
+def test_the_group_view_and_the_last_leader_survive_a_restart(tmp_path: Path) -> None:
+    path = str(tmp_path / "node-a.db")
+    db = Database(path, "node-a")
+    assert db.load_view() == (0, [])
+    members = [
+        MemberInfo(node_id=n, rank=r, uuid=f"u{r}", tcp_addr=f"h:{r}", api_port=0)
+        for r, n in enumerate(["node-a", "node-b"], start=1)
+    ]
+    db.save_view(7, members)
+    db.save_leader(4, 2)
+    db.close()
+    db = Database(path, "node-a")
+    view_id, loaded = db.load_view()
+    assert view_id == 7
+    assert [m.node_id for m in loaded] == ["node-a", "node-b"]
+    assert {m.status for m in loaded} == {"offline"}  # until we hear from them
+    assert (db.load_state().leader_epoch, db.load_state().leader_rank) == (4, 2)
+
+
+def test_a_phase_4_database_is_upgraded_and_keeps_its_messages(tmp_path: Path) -> None:
+    path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER NOT NULL);
+        INSERT INTO schema_version VALUES (1);
+        CREATE TABLE node_state (id INTEGER PRIMARY KEY CHECK (id = 1), node_id TEXT NOT NULL,
+          node_uuid TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0,
+          committed_seq INTEGER NOT NULL DEFAULT 0, delivered_seq INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO node_state VALUES (1, 'node-a', 'my-uuid', 3, 1, 1);
+        CREATE TABLE messages (seq INTEGER PRIMARY KEY, epoch INTEGER NOT NULL,
+          message_id TEXT NOT NULL UNIQUE, client_id TEXT NOT NULL, username TEXT NOT NULL,
+          content TEXT NOT NULL, client_ts REAL);
+        INSERT INTO messages VALUES (1, 3, 'm1', 'c', 'bob', 'hey', NULL);
+        """
+    )
+    conn.commit()
+    conn.close()
+    db = Database(path, "node-a")
+    assert db.entries() == [entry(1, "m1", epoch=3)]
+    assert db.load_state().node_uuid == "my-uuid"
+    assert db.conn.execute("SELECT version FROM schema_version").fetchall() == [(2,)]

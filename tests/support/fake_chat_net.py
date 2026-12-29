@@ -34,11 +34,16 @@ from dchat.protocol.messages import (
     MessageType,
     MulticastPayload,
     NackPayload,
+    StateQueryPayload,
+    StateReportPayload,
+    SyncRequestPayload,
+    SyncResponsePayload,
 )
 from dchat.replication.primary_backup import Replicator
 from dchat.storage.database import Database, Entry
 
 EPOCH = 1
+RANK = 9
 
 
 @dataclass
@@ -84,7 +89,7 @@ class FakeChatNet:
         for name in names:
             self.dbs[name] = Database(":memory:", name)
             self.nodes[name] = self._replicator(name, retransmit_after)
-        self.nodes[self.leader].become_leader()
+        self.nodes[self.leader].become_leader(self.clock.now())
 
     def _replicator(self, name: str, retransmit_after: float) -> Replicator:
         def send(to: str, msg_type: MessageType, payload: BaseModel) -> None:
@@ -95,7 +100,8 @@ class FakeChatNet:
             self.dbs[name],
             send=send,
             leader=lambda: self.leader,
-            epoch=lambda: EPOCH,
+            stamp=lambda: (EPOCH, RANK),
+            connected=lambda: [n for n in self.names if n != name and n in self.alive],
             members=lambda: list(self.names),
             reachable=lambda member: member in self.alive,
             on_deliver=self.delivered[name].append,
@@ -130,7 +136,15 @@ class FakeChatNet:
             case ClientAckPayload():
                 node.on_client_ack(msg.payload)
             case MulticastPayload():
-                node.on_multicast(msg.sender, EPOCH, msg.payload, now)
+                node.on_multicast(msg.sender, msg.payload, now)
+            case StateQueryPayload():
+                node.on_state_query(msg.sender, msg.payload)
+            case StateReportPayload():
+                node.on_state_report(msg.sender, msg.payload, now)
+            case SyncRequestPayload():
+                node.on_sync_request(msg.sender, msg.payload, now)
+            case SyncResponsePayload():
+                node.on_sync_response(msg.sender, msg.payload, now)
             case AckPayload(stored_seq=stored):
                 node.on_ack(msg.sender, stored, now)
             case NackPayload():

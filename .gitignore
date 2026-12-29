@@ -12,3 +12,4 @@ data/
 *.db-wal
 *.db-shm
 node_modules/
+!web/dist/

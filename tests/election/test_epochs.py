@@ -93,3 +93,24 @@ async def test_frozen_leader_is_replaced_and_its_old_epoch_is_ignored_when_it_wa
     await wait_until(lambda: same_view(nodes, "node-c", {n: "healthy" for n in NAMES[:3]}))
     assert c.epoch > b_epoch
     assert nodes["node-a"].old_epoch_ignored > 0
+
+
+def test_after_a_restart_the_last_leader_is_accepted_but_no_older_one() -> None:
+    """Phase 5: the node remembers on disk which leader it followed last."""
+    a = Bully("node-a", 1, send=lambda *args: None, peers=dict)
+    a.restore(epoch=4, leader_rank=2, highest_epoch_seen=5)
+    assert a.leader_id is None
+    assert a.on_claim("node-c", 3, 3, coordinator=True) == "old"
+    assert a.on_claim("node-b", 2, 4, coordinator=False) == "new"  # the one it followed
+    assert a.epoch == 4
+
+
+def test_a_leader_that_hears_of_a_newer_epoch_wins_again_above_it() -> None:
+    sent: list[MessageType] = []
+    c = Bully("node-c", 3, send=lambda to, kind, payload: sent.append(kind), peers=dict)
+    c.start_election(0.0, "test")
+    assert c.tick(1.0) and c.epoch == 1
+    c.saw_epoch(6)  # an asker followed somebody in epoch 6 while we were cut off
+    c.on_election(2.0, "node-a", 1)
+    assert sent == [MessageType.ANSWER]  # it does not announce its old epoch again
+    assert c.tick(3.0) and c.epoch == 7

@@ -12,7 +12,7 @@ tcp_port = 9002                # server-to-server TCP (our own protocol)
 udp_port = 9100                # discovery port, the same on every node
 udp_discovery = true           # false = never broadcast DISCOVER; use the seeds only
 broadcast_addr = "255.255.255.255"  # or your LAN's broadcast address, e.g. "192.168.1.255"
-api_port = 8002                # browser HTTP and WebSocket port (phase 6)
+api_port = 8002                # this node's HTTP API (status, messages); 0 = off
 
 db_path = "data/node-b.db"  # this node's own SQLite file (never shared)
 log_dir = "data/logs"

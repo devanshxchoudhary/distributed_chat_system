@@ -6,7 +6,8 @@ Pydantic checks the shape; anything that does not fit is dropped and logged.
 Each payload model is added in the phase that first uses it: HELLO in
 phase 1; DISCOVER, DISCOVER_REPLY, JOIN_REQUEST, GROUP_VIEW, HEARTBEAT and
 HEARTBEAT_ACK in phase 2; ELECTION, ANSWER and COORDINATOR in phase 3;
-CLIENT_FORWARD, CLIENT_ACK, MULTICAST, ACK, NACK and COMMIT in phase 4 (see
+CLIENT_FORWARD, CLIENT_ACK, MULTICAST, ACK, NACK and COMMIT in phase 4;
+STATE_QUERY, STATE_REPORT, SYNC_REQUEST and SYNC_RESPONSE in phase 5 (see
 docs/progress.md).
 """
 
@@ -129,7 +130,7 @@ class JoinRequestPayload(BaseModel):
     uuid: str = Field(min_length=1, max_length=64)
     tcp_addr: str = Field(min_length=3, max_length=128)
     api_port: int = Field(ge=0, le=65535)
-    last_seq: int = Field(default=0, ge=0)  # used from phase 4 (catch-up); always 0 now
+    last_seq: int = Field(default=0, ge=0)  # shown in the leader's log only
 
 
 class GroupViewPayload(BaseModel):
@@ -150,6 +151,7 @@ class HeartbeatPayload(BaseModel):
     view_id: int = Field(ge=0)
     rank: int = Field(ge=1)  # phase 3: the leader's rank, so an unexpected HEARTBEAT is a claim
     committed_seq: int = Field(default=0, ge=0)  # phase 4: every number up to here is committed
+    majority: bool = True  # phase 5: does the leader hear from a majority? (shown to users)
 
 
 class HeartbeatAckPayload(BaseModel):
@@ -214,7 +216,7 @@ class ClientForwardPayload(ChatMessage):
     """CLIENT_FORWARD: "please number this message". Any node -> leader. Resent until acked."""
 
 
-ClientAckStatus = Literal["accepted", "duplicate", "not_leader"]
+ClientAckStatus = Literal["accepted", "duplicate", "not_leader", "no_majority"]
 
 
 class ClientAckPayload(BaseModel):
@@ -268,7 +270,59 @@ class CommitPayload(BaseModel):
     up_to_seq: int = Field(ge=0)
 
 
-# The payload model for each type that has one so far.
+# -- phase 5: crash recovery (lectures 13 and 14) ------------------------------------------------
+MAX_BATCH = 200  # at most this many messages in one STATE_REPORT or SYNC_RESPONSE
+
+
+class StoredMessage(BaseModel):
+    """One message as a member has it on disk, with the stamp of the leader that sent it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seq: int = Field(ge=1)
+    epoch: int = Field(ge=0)
+    leader_rank: int = Field(ge=0)
+    message: ChatMessage
+
+
+class StateQueryPayload(BaseModel):
+    """STATE_QUERY: new leader -> every node. "What do you have from number from_seq on?" """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_seq: int = Field(ge=1)
+
+
+class StateReportPayload(BaseModel):
+    """STATE_REPORT: the answer. Everything on this member's disk from ``from_seq`` on."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_seq: int = Field(ge=1)
+    committed_seq: int = Field(ge=0)  # we hold 1..committed_seq and know they are committed
+    entries: list[StoredMessage] = Field(max_length=MAX_BATCH)
+    more: bool = False  # True: this batch was full, ask again after its last number
+    members: list[MemberInfo] = Field(default_factory=list, max_length=64)  # who we know
+
+
+class SyncRequestPayload(BaseModel):
+    """SYNC_REQUEST: "I came back. I hold 1..after_seq, send me what is committed after it"."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    after_seq: int = Field(ge=0)
+
+
+class SyncResponsePayload(BaseModel):
+    """SYNC_RESPONSE: the next batch of committed messages, and how far the leader has committed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entries: list[MulticastPayload] = Field(max_length=MAX_BATCH)
+    committed_seq: int = Field(ge=0)
+
+
+# The payload model for each type.
 PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.HELLO: HelloPayload,
     MessageType.DISCOVER: DiscoverPayload,
@@ -286,6 +340,10 @@ PAYLOAD_MODELS: dict[MessageType, type[BaseModel]] = {
     MessageType.ACK: AckPayload,
     MessageType.NACK: NackPayload,
     MessageType.COMMIT: CommitPayload,
+    MessageType.STATE_QUERY: StateQueryPayload,
+    MessageType.STATE_REPORT: StateReportPayload,
+    MessageType.SYNC_REQUEST: SyncRequestPayload,
+    MessageType.SYNC_RESPONSE: SyncResponsePayload,
 }
 
 
