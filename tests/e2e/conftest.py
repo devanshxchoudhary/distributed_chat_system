@@ -25,7 +25,9 @@ if TYPE_CHECKING:
 NAMES = ["node-a", "node-b", "node-c"]
 
 
-@pytest.fixture(scope="session")
+# One browser per file, not one per test run: while Playwright is open, its event loop
+# runs in this thread, and the async tests in the other folders could not start theirs.
+@pytest.fixture(scope="module")
 def chromium() -> Iterator[Browser]:
     try:
         from playwright.sync_api import Error, sync_playwright
