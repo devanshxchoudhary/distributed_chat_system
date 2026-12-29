@@ -1,0 +1,66 @@
+/* Colours, type and controls shared by the chat, the dashboard and the crash lab. */
+:root {
+  --ground: #e9edf0;
+  --panel: #ffffff;
+  --sunk: #f3f5f7;
+  --ink: #17212b;
+  --soft: #566472;
+  --line: #d3dae0;
+  --alice: #0a7f72;
+  --bob: #6a4fd0;
+  --carol: #c2570c;
+  --good: #11734b;
+  --bad: #b3261e;
+  --warn: #8a5a00;
+  --warn-ground: #fff3d6;
+  --bad-ground: #fde8e6;
+  --good-ground: #dff3ea;
+  color-scheme: light;
+  font-family: "Geist Variable", system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.45;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #10171d;
+    --panel: #1a232b;
+    --sunk: #131b22;
+    --ink: #e8edf1;
+    --soft: #9aa8b4;
+    --line: #2f3b46;
+    --alice: #35b8a7;
+    --bob: #a08cf5;
+    --carol: #f08a45;
+    --good: #58c592;
+    --bad: #ff8a80;
+    --warn: #f2c05c;
+    --warn-ground: #3a2e12;
+    --bad-ground: #40201e;
+    --good-ground: #17362a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ground); color: var(--ink); }
+h1, h2 { font-weight: 600; letter-spacing: -0.01em; }
+h2 { font-size: 1rem; }
+ol, ul { list-style: none; padding: 0; }
+.loading { padding: 3rem; }
+
+button {
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0.4rem 0.8rem;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid var(--bob); outline-offset: 2px; }
+
+
+.primary { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.primary:hover:not(:disabled) { opacity: 0.88; border-color: var(--ink); }
