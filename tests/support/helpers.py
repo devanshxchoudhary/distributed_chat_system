@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import socket
 import time
 from collections.abc import Callable
@@ -63,10 +64,25 @@ async def wait_until(condition: Callable[[], bool], limit: float = 5.0) -> None:
         await asyncio.sleep(0.02)
 
 
+_given: set[int] = set()  # never hand out the same port twice in one run
+
+
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    """A free TCP port below the range that systems use for outgoing connections.
+
+    A port from that range could be taken by any connection before the node binds it.
+    """
+    while True:
+        port = random.randrange(20_000, 32_000)
+        if port in _given:
+            continue
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _given.add(port)
+        return port
 
 
 def free_udp_port() -> int:

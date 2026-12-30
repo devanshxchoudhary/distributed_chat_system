@@ -1,7 +1,7 @@
 # How to run the project
 
-This page only describes what is built today (phases 1 to 5). The quickest way to
-see everything is the browser demo in section 12. The nodes:
+This page only describes what is built today (phases 1 to 6). The quickest way to
+see everything is the browser demo in section 12. To just chat, see section 13. The nodes:
 
 - find each other by **UDP broadcast**, or through **TCP seeds** where broadcast
   is blocked;
@@ -22,8 +22,8 @@ see everything is the browser demo in section 12. The nodes:
   numbers anything, a restarted node fetches what it missed, and a leader
   without a majority stops. How and why: [recovery.md](recovery.md).
 
-The chat page for users (WebSocket) comes in phase 6. For now you chat in the
-demo page (section 12) or in a node's terminal (section 9).
+- serve a **chat page** and a **dashboard** (phase 6). A browser whose node dies moves
+  to another node by itself. How and why: [web.md](web.md).
 
 ## 1. One-time setup
 
@@ -39,10 +39,10 @@ source .venv/bin/activate            # Windows PowerShell: .venv\Scripts\Activat
 python -m pip install -e ".[dev]"    # installs our code plus pytest, ruff and mypy
 ```
 
-The install adds three runtime libraries: `pydantic` checks config files and
-messages, and `fastapi` with `uvicorn` serve each node's small HTTP API and the
-demo page. Everything distributed is our own code. If you installed the project
-before phase 5, run the last command again.
+The install adds four runtime libraries: `pydantic` checks config files and
+messages, and `fastapi`, `uvicorn` and `websockets` serve the web pages and the
+connection to the browser. Everything distributed is our own code. If you installed the
+project before phase 6, run the last command again.
 
 Every time you open a new terminal, go to the project folder and activate the
 virtual environment again (`source .venv/bin/activate`).
@@ -335,7 +335,7 @@ fetches them (phase 4: with **NACK**), and only then takes over:
 So nothing is numbered twice and nobody's history is lost. (This run is from
 phase 4. Since phase 5, node-b also prints `collecting state before numbering`
 and `state collected from 2 of 3 members`, and node-c fetches the missing
-messages with `SYNC_REQUEST` instead of NACK. See section 13.)
+messages with `SYNC_REQUEST` instead of NACK. See section 14.)
 
 ## 11. Check total order with 300 messages, and kill -9 a backup
 
@@ -384,23 +384,61 @@ What you see:
   (node-a), bob (node-b) or carol (node-c). `Kill` is a real kill -9. `Cut off`
   separates the node from the other two.
 - **What the nodes say:** lines from the nodes' own log files.
-- **Guided demo:** three demos with a button for each step. A step gets its tick
+- **Guided demo:** four demos with a button for each step. A step gets its tick
   only when the nodes really report the expected state.
 
 | Guided demo | Steps | What to say |
 | --- | --- | --- |
 | Leader crash | send, kill node-c, watch, send, start node-c | 2 s of silence, Bully elects node-b with a new epoch, node-b collects state, the chat goes on; node-c catches up before it takes over |
+| Browser moves | open the chat as alice on node-a, send, kill node-a, send, start node-a | her page tells the next node the last number it saw, so nothing is missed and nothing comes twice |
 | Missed messages | kill node-a, send ten, start node-a | two of three are a majority; node-a asks for what it missed and its row fills up |
 | Network split | cut off node-c, watch, send on both sides, repair | two leaders, but only the side with two nodes delivers; the message on the small side waits and is delivered after the repair |
 
-The whole tour takes about a minute. The page only shows and presses buttons:
+`Chat` on a node's card opens that node's real chat page (section 13), already joined as
+alice, bob or carol. The whole tour takes about a minute. The page only shows and presses buttons:
 `scripts/demo.py` starts the processes, and all distributed work happens in the nodes.
 
-**Changing the page** (only this needs Node.js): `cd web`, `npm ci`, then
-`npm run build` writes `web/dist`. For live reloading, run `scripts/demo.py` in one
-terminal and `npm run dev` in `web/` in another.
+**Changing a page** (only this needs Node.js 22): `cd web`, `npm ci`, then
+`npm run build` writes `web/dist`. Reload the browser; the nodes can keep running. Commit
+`web/dist` together with the change. GitHub checks that the two belong together.
 
-## 13. One command per failure
+## 13. Chat in the browser, and the dashboard
+
+Start each node in its own terminal, so that you can stop them one by one:
+
+```bash
+python scripts/start_node.py config/node-a.toml     # terminal 1
+python scripts/start_node.py config/node-b.toml     # terminal 2
+python scripts/start_node.py config/node-c.toml     # terminal 3
+```
+
+(`start_cluster.py` works too, but it stops all nodes as soon as one of them stops.)
+
+| Node | Chat page | Dashboard |
+| --- | --- | --- |
+| node-a | <http://127.0.0.1:8001> | <http://127.0.0.1:8001/#dashboard> |
+| node-b | <http://127.0.0.1:8002> | <http://127.0.0.1:8002/#dashboard> |
+| node-c | <http://127.0.0.1:8003> | <http://127.0.0.1:8003/#dashboard> |
+
+1. Open the chat page of node-a and join as `alice`. Open the one of node-b in a second tab and
+   join as `bob`. Each tab is its own user. (`http://127.0.0.1:8001/?name=alice` joins directly.)
+2. Write in both. Both tabs show the same messages with the same numbers on the right.
+3. Open the dashboard of node-b in a third tab.
+4. Press **Ctrl+C** in node-a's terminal. For a crash without a goodbye, use
+   `pkill -9 -f node-a.toml` on macOS and Linux.
+5. alice's page says `node-a stopped answering. You were moved to node-b`. Keep writing. On the
+   dashboard, node-a turns red.
+6. Stop node-c, the leader, as well. Now only one of three nodes is left. The page says that most
+   servers are not reachable, and a new message shows that it waits.
+7. Start node-a again. After a few seconds the message gets its number.
+
+**Success check:** both tabs show the same messages with the numbers 1, 2, 3 and so on, with no
+gap and nothing twice.
+
+On the left of the chat page you see all servers and who is online. Click a server to move there.
+The colours follow your system's light or dark setting.
+
+## 14. One command per failure
 
 The same failures without a browser, with checks at the end. Each takes about 20 seconds.
 
@@ -438,7 +476,7 @@ The network split is simulated inside the nodes: they throw away everything to
 and from the other side. The TCP connections stay open but silent, as with a pulled cable. A
 split between two real laptops is planned for phase 7.
 
-## 14. Where the logs go
+## 15. Where the logs go
 
 Every node also writes one JSON line per log message to
 `data/logs/<node-id>.jsonl`, for example `data/logs/node-a.jsonl`:
@@ -463,7 +501,7 @@ The `data/` folder (logs and the `.db` files) is ignored by git. Delete it any
 time to start clean: **this deletes the chat history and the saved epochs too.**
 Delete it on all nodes at once, not on one only.
 
-## 15. Config files
+## 16. Config files
 
 Each node has one TOML file in `config/`. The important fields:
 
@@ -480,14 +518,14 @@ Each node has one TOML file in `config/`. The important fields:
 | `db_path` | This node's own SQLite file, e.g. `data/node-a.db`. Created at the first start. Every node needs its own file |
 | `[timeouts]` | `discover_ms` 3000 (wait for answers), `heartbeat_ms` 500, `delayed_ms` 1000, `leader_timeout_ms` 2000 (suspected; a silent leader starts an election), `election_answer_ms` 1000 (Bully: wait for ANSWER), `coordinator_wait_ms` 3000 (Bully: wait for COORDINATOR after an ANSWER), `retransmit_ms` 1000 (resend an unanswered MULTICAST, CLIENT_FORWARD or NACK), plus connect and reconnect values |
 
-`api_port` is the port of the node's own HTTP API (`0` turns it off). Open
-`http://127.0.0.1:8001/api/status` while node-a runs to see its state as JSON;
-`/api/messages` lists the messages it has delivered. There is no login: only
-use it in a network you trust.
+`api_port` is the port of the node's own web server (`0` turns it off): the chat page, the
+dashboard and a small HTTP API. Open `http://127.0.0.1:8001/status` while node-a runs to see its
+state as JSON; `/events` lists what happened, `/api/messages` the messages it has delivered.
+There is no login: only use it in a network you trust.
 
 To run on two laptops, set `advertise_host` to the laptop's own LAN IP and put
 the other laptop's address in `seeds` as a fallback. Both laptops must allow
-UDP port 9100 and the TCP ports through their firewall. We have not tested
+UDP port 9100, the TCP ports and the `api_port` through their firewall. We have not tested
 this on two machines yet; that is planned for phase 7.
 
 ## Common problems
@@ -502,5 +540,8 @@ this on two machines yet; that is planned for phase 7.
 | Two nodes both say they are leader for a long time | They cannot reach each other over TCP. Check firewall and `advertise_host`. Only the one with a majority delivers messages; the other one logs `NO MAJORITY`. |
 | `NO MAJORITY` and nothing is delivered | This leader does not reach more than half of the known members (itself included). Start the missing nodes. A node remembers the members in its database, so a node that was once in a group of three does not work alone. For a fresh group, stop all nodes and delete `data/`. |
 | `ignored: old epoch` warnings | Normal right after a frozen or cut-off leader comes back: its messages are from an older epoch. They stop once it follows the new leader. |
+| The browser says `web/dist is missing` | You are not in a full clone of the repository. Clone it again, or build the pages (section 12). |
+| The browser cannot open a node's page | That node is not running. An open page moves to another node by itself, but a new page can only come from a node that is alive. |
+| The chat page finds no other node on two laptops | `advertise_host` is still `127.0.0.1`. The page uses this address to reach the other nodes. |
 | Typed lines are not delivered | Did you start the node with `--chat NAME`? Nothing is delivered while fewer than a majority of the group view (2 of 3) are running; the message waits and is sent again. |
 | `conflicts with a committed message we hold` error | Two groups that never knew each other both delivered messages, and then met. Decide which history to keep and delete the other nodes' `.db` files. |

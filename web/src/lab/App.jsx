@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { NAMES, USERS, actions, condition, lastNumber, useCluster } from "./cluster.js";
+import { condition } from "../lib/condition.js";
+import { NAMES, USERS, actions, chatUrl, lastNumber, useCluster } from "./cluster.js";
 import { TOURS } from "./tours.js";
 
 const COLUMNS = 24;
+
+// Somebody with another name can join on a chat page; they are drawn in grey.
+const tint = (username) => (Object.values(USERS).includes(username) ? username : "other");
 
 // "node-b" must not break at its hyphen at the end of a line.
 const keepNames = (text) =>
@@ -54,6 +58,14 @@ function Header({ state, lost }) {
       </p>
       <p className="count">
         {running.length} of 3 nodes running{state.sides.length ? ", network split" : ""}
+        {running.length > 0 && (
+          <>
+            {" · "}
+            <a href={`${state.nodes[running[0]].url}/#dashboard`} target="_blank" rel="noreferrer">
+              Open the dashboard
+            </a>
+          </>
+        )}
       </p>
     </header>
   );
@@ -86,7 +98,7 @@ function History({ state }) {
                 return (
                   <span
                     key={seq}
-                    className={m ? `cell by-${m.username}` : "cell"}
+                    className={m ? `cell by-${tint(m.username)}` : "cell"}
                     title={m ? `#${seq} ${m.username}: ${m.content}` : `#${seq} not here`}
                   />
                 );
@@ -108,7 +120,11 @@ function History({ state }) {
 function Node({ node, sides }) {
   const [text, setText] = useState("");
   const list = useRef(null);
-  const { word, tone } = condition(node);
+  const { word, tone } = !node.running
+    ? { word: "Crashed", tone: "dead" }
+    : node.status
+      ? condition(node.status)
+      : { word: "Starting", tone: "busy" };
   const s = node.status;
   const user = USERS[node.name];
   const alone = sides.some((side) => side.length === 1 && side[0] === node.name);
@@ -151,7 +167,7 @@ function Node({ node, sides }) {
         {node.messages.map((m) => (
           <li key={m.seq}>
             <span className="number">{m.seq}</span>
-            <span className={`who by-${m.username}`}>{m.username}</span>
+            <span className={`who by-${tint(m.username)}`}>{m.username}</span>
             <span>{m.content}</span>
           </li>
         ))}
@@ -171,6 +187,11 @@ function Node({ node, sides }) {
         </button>
       </form>
       <div className="faults">
+        {node.running ? (
+          <a className="button" title={`Open the chat page of ${node.name} as ${user}`} href={chatUrl(node)} target="_blank" rel="noreferrer">
+            Chat
+          </a>
+        ) : null}
         {node.running ? (
           <button className="danger" onClick={() => actions.kill(node.name)}>
             Kill
@@ -219,7 +240,7 @@ function Tour({ state }) {
     if (step === 0) start.current = { last };
     setPressed(true);
     try {
-      await current.run();
+      await current.run(state);
     } catch {
       setPressed(false); // the node was not there; the button can be pressed again
     }

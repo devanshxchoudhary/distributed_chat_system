@@ -18,15 +18,39 @@ from pathlib import Path
 from typing import Any
 
 StateFn = Callable[[], tuple[str, int]]  # returns (role, epoch)
+EventFn = Callable[..., object]  # EventLog.add
+
+# One line per chat message would push everything else out of the short event list.
+NOT_FOR_THE_DASHBOARD = {"sequenced", "delivered", "duplicate_ignored"}
 
 
 class NodeLogger(logging.LoggerAdapter[logging.Logger]):
-    """Adds node id, role and epoch to every record."""
+    """Adds node id, role and epoch to every record.
 
-    def __init__(self, node_id: str, state_fn: StateFn) -> None:
+    A line with an ``event`` name also goes to ``on_event`` (the node's EventLog), at any
+    log level. So the dashboard tells the same story as the console, in the same words.
+    """
+
+    def __init__(self, node_id: str, state_fn: StateFn, on_event: EventFn | None = None) -> None:
         super().__init__(logging.getLogger(f"dchat.{node_id}"), {})
         self.node_id = node_id
         self._state_fn = state_fn
+        self._on_event = on_event
+
+    def log(self, level: int, msg: object, *args: object, **kwargs: Any) -> None:
+        extra = kwargs.get("extra") or {}
+        event = extra.get("event")
+        if self._on_event is not None and event and event not in NOT_FOR_THE_DASHBOARD:
+            role, epoch = self._state_fn()
+            self._on_event(
+                event,
+                text=str(msg) % args if args else str(msg),
+                level=logging.getLevelName(level),
+                role=role,
+                epoch=epoch,
+                peer=extra.get("peer"),
+            )
+        super().log(level, msg, *args, **kwargs)
 
     def process(
         self, msg: Any, kwargs: MutableMapping[str, Any]

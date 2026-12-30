@@ -1,61 +1,4 @@
-:root {
-  --ground: #e9edf0;
-  --panel: #ffffff;
-  --sunk: #f3f5f7;
-  --ink: #17212b;
-  --soft: #566472;
-  --line: #d3dae0;
-  --alice: #0a7f72;
-  --bob: #6a4fd0;
-  --carol: #c2570c;
-  --good: #11734b;
-  --bad: #b3261e;
-  --warn: #8a5a00;
-  --warn-ground: #fff3d6;
-  color-scheme: light;
-  font-family: "Geist Variable", system-ui, sans-serif;
-  font-size: 15px;
-  line-height: 1.45;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --ground: #10171d;
-    --panel: #1a232b;
-    --sunk: #131b22;
-    --ink: #e8edf1;
-    --soft: #9aa8b4;
-    --line: #2f3b46;
-    --alice: #35b8a7;
-    --bob: #a08cf5;
-    --carol: #f08a45;
-    --good: #58c592;
-    --bad: #ff8a80;
-    --warn: #f2c05c;
-    --warn-ground: #3a2e12;
-    color-scheme: dark;
-  }
-}
-* { box-sizing: border-box; margin: 0; }
-body { background: var(--ground); color: var(--ink); }
-h1, h2 { font-weight: 600; letter-spacing: -0.01em; }
-h2 { font-size: 1rem; }
-ol, ul { list-style: none; padding: 0; }
-.loading { padding: 3rem; }
-
-button {
-  font: inherit;
-  font-weight: 500;
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 0.4rem 0.8rem;
-  cursor: pointer;
-}
-button:hover:not(:disabled) { border-color: var(--soft); }
-button:disabled { opacity: 0.5; cursor: default; }
-:focus-visible { outline: 2px solid var(--bob); outline-offset: 2px; }
-
+/* The crash lab (scripts/demo.py). Colours and buttons come from theme.css. */
 .page {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 25rem;
@@ -93,6 +36,7 @@ main, aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; a
 .row-name { font-size: 0.87rem; color: var(--soft); }
 .cell { height: 1.7rem; border-radius: 4px; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
 .cell[class*="by-"] { box-shadow: none; animation: arrive 0.35s ease-out; }
+.cell.by-other { background: var(--soft); }
 .cell.by-alice { background: var(--alice); }
 .cell.by-bob { background: var(--bob); }
 .cell.by-carol { background: var(--carol); }
@@ -119,7 +63,7 @@ dd { font: 500 1.1rem "Geist Mono Variable", monospace; }
 .chat { height: 13.5rem; overflow-y: auto; background: var(--sunk); border-radius: 8px; padding: 0.5rem 0.6rem; }
 .chat li { display: flex; gap: 0.5rem; padding: 0.12rem 0; overflow-wrap: anywhere; }
 .number { font: 0.8rem/1.7 "Geist Mono Variable", monospace; color: var(--soft); min-width: 1.6rem; text-align: right; }
-.who { font-weight: 600; }
+.who { font-weight: 600; flex: none; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who.by-alice { color: var(--alice); }
 .who.by-bob { color: var(--bob); }
 .who.by-carol { color: var(--carol); }
@@ -131,10 +75,13 @@ input {
   border: 1px solid var(--line); border-radius: 7px; padding: 0.4rem 0.6rem;
 }
 .faults { display: flex; gap: 0.4rem; }
-.faults button { flex: 1; }
+.faults > * { flex: 1; padding-inline: 0.3rem; }
+.button { text-align: center; text-decoration: none; font-weight: 500; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding-block: 0.4rem; }
+.button:hover { border-color: var(--soft); }
+.count a { color: inherit; }
 .danger { color: var(--bad); }
 
-.tabs { display: grid; grid-template-columns: repeat(3, auto); gap: 0.3rem; margin: 0.7rem 0 1rem; }
+.tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.3rem; margin: 0.7rem 0 1rem; }
 .tabs button { padding: 0.35rem 0.3rem; font-size: 0.87rem; }
 .tabs [aria-pressed="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
 .steps { counter-reset: step; display: grid; gap: 0.8rem; }

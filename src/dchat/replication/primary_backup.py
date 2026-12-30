@@ -110,6 +110,7 @@ class Replicator:
         connected: Callable[[], list[str]] = list,
         known_members: Callable[[], list[MemberInfo]] = list,
         on_recovered: Callable[[list[MemberInfo], float], None] = lambda members, now: None,
+        on_answer: Callable[[str, str], None] = lambda message_id, status: None,
         retransmit_after: float = 1.0,
         majority_timeout: float = 2.0,
         log: logging.LoggerAdapter[logging.Logger] | logging.Logger | None = None,
@@ -124,6 +125,7 @@ class Replicator:
         self._on_deliver = on_deliver
         self._connected = connected  # every node we have a connection with, member or not
         self._known_members = known_members  # goes into our STATE_REPORT
+        self._on_answer = on_answer  # (message_id, status): what the sender's browser is told
         self._on_recovered = on_recovered  # tells the node who is in the group, then we number
         self.retransmit_after = retransmit_after
         self.majority_timeout = majority_timeout
@@ -146,7 +148,7 @@ class Replicator:
         self._last_answer: dict[str, float] = {}  # member -> when it last confirmed us as leader
         self._majority_lost = False  # only for logging the change once
 
-        # Counters for the tests, the logs and (phase 6) the dashboard.
+        # Counters for the tests, the logs and the dashboard.
         self.duplicates_ignored = 0
         self.retransmitted = 0
         self.nacks_sent = 0
@@ -204,7 +206,16 @@ class Replicator:
 
     # -- 1. a user sends a message (any node) ---------------------------------------------------
     def submit(self, message: ChatMessage, now: float) -> None:
-        """Keep the message until it is delivered here, and send it to the leader now."""
+        """Keep the message until it is delivered here, and send it to the leader now.
+
+        A browser that lost its node sends its unconfirmed messages again. If we have
+        delivered one already, there is nothing left to do: the browser gets it by its number.
+        """
+        seq = self.db.seq_of(message.message_id)
+        if seq is not None and seq <= self.delivered_seq:
+            self.duplicates_ignored += 1
+            self._on_answer(message.message_id, "duplicate")
+            return
         self.outbox.add(message, now)
         self._forward(message, now)
 
@@ -214,8 +225,11 @@ class Replicator:
             return  # no leader yet; tick() tries again
         if leader == self.node_id:
             if self.may_number(now):  # otherwise it waits in the outbox
-                self._sequence(message, now)
+                _, is_new = self._sequence(message, now)
                 self.outbox.numbered(message.message_id)
+                self._on_answer(message.message_id, "accepted" if is_new else "duplicate")
+            elif self.collector is None:
+                self._on_answer(message.message_id, "no_majority")
         else:
             forward = ClientForwardPayload(**message.model_dump())
             self._send(leader, MessageType.CLIENT_FORWARD, forward)
@@ -236,6 +250,8 @@ class Replicator:
         if ack.status in ("accepted", "duplicate"):
             self.outbox.numbered(ack.message_id)
             self.log.debug("CLIENT_ACK %s: number %s", ack.status, ack.seq)
+        if ack.status != "not_leader":
+            self._on_answer(ack.message_id, ack.status)
         # "not_leader" or "no_majority": it stays in the outbox and is sent again every second.
 
     # -- a new leader collects state first (R15) ---------------------------------------------

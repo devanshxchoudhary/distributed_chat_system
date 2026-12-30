@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -47,10 +48,25 @@ class Trial:
     seconds: float
 
 
+_given: set[int] = set()  # never hand out the same port twice in one run
+
+
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    """A free TCP port below the range that systems use for outgoing connections.
+
+    A port from that range could be taken by any connection before the node binds it.
+    """
+    while True:
+        port = random.randrange(20_000, 32_000)
+        if port in _given:
+            continue
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _given.add(port)
+        return port
 
 
 def write_config(workdir: Path, name: str, rank: int, ports: dict[str, int], cluster: str) -> Path:

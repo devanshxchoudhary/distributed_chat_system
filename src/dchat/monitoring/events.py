@@ -1,12 +1,15 @@
 """A bounded, in-memory list of recent node events.
 
-The dashboard (phase 6) reads this through ``/events``. Each event has a
-number, so a reader can ask only for events newer than the last one it saw.
+The dashboard reads this through ``GET /events``. The events are the node's own log
+lines that carry an event name (see ``NodeLogger``). Each has a number, so a reader can
+ask only for events newer than the last one it saw. The numbers start again at 1 when
+the node restarts; ``run`` changes then, so a reader notices.
 """
 
 from __future__ import annotations
 
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,6 +27,7 @@ class EventLog:
     def __init__(self, max_events: int = 500) -> None:
         self._events: deque[NodeEvent] = deque(maxlen=max_events)
         self._next = 1
+        self.run = uuid.uuid4().hex[:12]  # a new value every time the node starts
 
     def add(self, kind: str, **detail: Any) -> NodeEvent:
         event = NodeEvent(self._next, time.time(), kind, detail)

@@ -13,7 +13,7 @@ from dchat.node.node_manager import NodeManager
 from tests.support.cluster import NAMES, same_view, start, start_abc
 from tests.support.helpers import wait_until
 
-ORDER = ["discovery_finished", "leader_changed", "synced", "became_leader"]
+ORDER = ["discovery_finished", "leader_changed", "synced", "election_won"]
 
 
 def steps(node: NodeManager) -> list[str]:
@@ -37,7 +37,7 @@ async def test_restarted_highest_node_syncs_first_then_takes_over(
     # It found node-b as leader, followed it, got in sync, and only then won an election.
     assert steps(c) == ORDER
     follow = next(e for e in c.events.after(0) if e.kind == "leader_changed")
-    assert follow.detail == {"leader": "node-b", "epoch": b_epoch}
+    assert (follow.detail["peer"], follow.detail["epoch"]) == ("node-b", b_epoch)
     assert c.epoch > b_epoch
     assert a.epoch == b.epoch == c.epoch
 

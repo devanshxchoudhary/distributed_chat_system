@@ -13,7 +13,7 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | 3 | 4 | Bully election, epochs, rejoin takeover | TESTED |
 | 4 | 5 | Sequencer, reliable multicast, hold-back queue, majority commit, SQLite | TESTED |
 | 5 | 6 | New-leader state collection, SYNC catch-up, minority rule, failure script, React demo page | TESTED |
-| 6 | 7 | React chat and dashboard, browser failover | NOT STARTED |
+| 6 | 7 | React chat and dashboard, browser failover | TESTED |
 | 7 | 8 | Two-laptop run, evidence, report form | NOT STARTED |
 | 8 | 9 | Release, tag v1.0 | NOT STARTED |
 
@@ -61,10 +61,17 @@ PHYSICAL MACHINES. TESTED means a passing automated test exists.
 | R15 | New leader collects state from a majority before numbering | TESTED | `tests/failure/test_state_collection.py`, `tests/failure/test_random_crashes.py` |
 | R16 | Restarted node catches up with SYNC_REQUEST | TESTED (real TCP and real processes) | `tests/failure/test_restart.py`, `tests/failure/test_simulate_failure.py` |
 | R17 | Minority side delivers nothing; shows "no majority" | TESTED with a simulated split over real TCP (two laptops: phase 7) | `tests/failure/test_partition.py`, `tests/multicast/test_majority.py` |
-| R21 | Dashboard from real node data | IN PROGRESS: the demo page shows real `/api/status` data, but has no automated browser test and only runs with `scripts/demo.py` | by hand (testing.md M15 to M17) |
 | R23 | One command per failure scenario | TESTED | `tests/failure/test_simulate_failure.py` |
 
-R19, R20, R24 and R26 are NOT STARTED.
+## Requirements touched in phase 6
+
+| ID | Requirement | Status | Test |
+| --- | --- | --- | --- |
+| R19 | Browser chat page over native WebSocket | TESTED (Chromium) | `tests/e2e/test_chat.py`, `tests/network/test_websocket.py` |
+| R20 | Browser failover and resume from the last seen number | TESTED on one machine (two laptops: phase 7) | `tests/e2e/test_failover.py`, `tests/network/test_websocket.py` |
+| R21 | Dashboard from real `/status` and `/events` | TESTED (Chromium) | `tests/e2e/test_dashboard.py` |
+
+R24 (two physical machines) and R26 (report form) are open; both belong to phase 7.
 
 ## Phase 1 report
 
@@ -305,8 +312,8 @@ checks M1 to M4).
 - A restarted or late node catches up with NACK, 200 messages per request.
   Phase 5 adds SYNC_REQUEST for this.
 - A message typed on a node that crashes before the leader acknowledged it is
-  lost: the outbox is only in memory. In phase 6 the browser keeps unsent
-  messages and resends them to another node.
+  lost: the outbox is only in memory. (Since phase 6 the browser keeps it and sends it
+  again through another node.)
 - Total order only: two messages from the same user can be numbered in a
   different order than typed if the first one's CLIENT_FORWARD is lost and
   resent (FIFO order per sender is not promised).
@@ -379,7 +386,8 @@ The random crash test found all three. The third and second needed over 300 rand
   the two histories conflict: this is logged and not merged. A node that has once been
   in a group remembers it, so this only concerns the very first start.
 - A message typed on a node that crashes before the message is delivered can be lost:
-  the outbox is only in memory. In phase 6 the browser keeps it.
+  the outbox is only in memory. (Since phase 6 the browser keeps it. It is still true for
+  messages typed with `--chat`.)
 - The network split is simulated on one machine. Two laptops come in phase 7.
 - During a split both sides still elect a leader (Bully's known weakness). Only
   the side with a majority can use it.
@@ -396,3 +404,49 @@ The random crash test found all three. The third and second needed over 300 rand
 4. What happens on each side of a 2 + 1 split, and why two leaders are not a disaster.
 5. Why a node saves the group's members and its last leader on disk.
 6. When SYNC_REQUEST is used and when NACK.
+
+## Phase 6 report
+
+**Acceptance checklist (blueprint, PR 7):**
+
+- [x] Two browsers see the same order (`tests/e2e/test_chat.py`).
+- [x] Killing their node moves them to another without losing or repeating messages
+  (`tests/e2e/test_failover.py`: kill -9 of a backup and of the leader, in the middle of 40 messages).
+- [x] The dashboard shows the crash in red within 2 s (`tests/e2e/test_dashboard.py`).
+- [x] ruff, mypy and 218 tests pass (see the pull request for the CI result).
+
+**What was built** (how it works: [web.md](web.md)):
+
+- `api/websocket.py`: the chat WebSocket. A session sends "every delivered message after the last
+  number", so missed and new messages take the same path.
+- `api/status.py`, `api/origins.py`: `/status` and `/events` for the dashboard, and the check
+  which pages may connect.
+- `web/src/`: the chat page, the dashboard, and `lib/chatClient.js`, which moves a browser to
+  another node. The demo page is now in `web/src/lab/` and has a fourth guided demo.
+- HEARTBEAT and HEARTBEAT_ACK carry the names of the online users (only for display).
+- The event list is filled by the logger, so dashboard and console use the same words.
+- `tests/e2e/`: the first automated tests with a real browser, also in CI.
+
+**Bugs found and fixed before the pull request:**
+
+1. If the browser's first node was also the last in the list and died, the page tried that dead node
+   forever. The test that kills the leader found it.
+2. Found while writing the resend rule: a message sent again to a node that had already delivered it would have stayed in that
+   node's outbox for good. The node now answers `duplicate` at once.
+3. The test scripts sometimes picked a port that another connection took a moment later, so a node
+   could not start. They now use ports below the range for outgoing connections.
+
+**Changed from the blueprint** (decisions.md D24 to D26): no `client_sessions` table, storage per tab,
+and a CLIENT_ACK does not end the waiting.
+
+**Known limits:** see the list at the end of [web.md](web.md). The most important ones: a page can only be
+*opened* from a node that is alive, there is no login, and only Chromium has been tested.
+
+**What every member should be able to explain:**
+
+1. Why browsers use a WebSocket to one node, while the nodes use our own protocol.
+2. The three rules that let a browser change nodes without losing or repeating a message.
+3. Why a CLIENT_ACK is not enough for the browser to forget a message.
+4. How the page notices a crash, and how it notices a frozen node.
+5. Why the dashboard asks every node, and not only the leader.
+6. What React, FastAPI and Uvicorn do here, and that none of them does any distributed work.

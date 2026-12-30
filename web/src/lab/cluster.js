@@ -22,6 +22,9 @@ export const actions = {
   say: (node, content) => post(`nodes/${node}/say`, { username: USERS[node], content }),
 };
 
+// The real chat page of a node, already joined as the user of that node.
+export const chatUrl = (node) => `${node.url}/?name=${USERS[node.name]}`;
+
 // Ask four times a second. A crashed node cannot answer, so we keep showing what it had.
 export function useCluster() {
   const [state, setState] = useState(null);
@@ -79,24 +82,4 @@ export function sameHistory(state, among = NAMES) {
   return among.every(
     (n) => state.nodes[n].status && lastNumber(state, n) === lastNumber(state, among[0]),
   );
-}
-
-// One word for the state of a node, and how it should look.
-export function condition(node) {
-  if (!node.running) return { word: "Crashed", tone: "dead" };
-  const s = node.status;
-  if (!s) return { word: "Starting", tone: "busy" };
-  if (s.role === "leader") {
-    if (s.majority) return { word: "Leader", tone: "leader" };
-    return { word: s.collecting_state ? "Leader, collecting" : "Leader, no majority", tone: "warn" };
-  }
-  const words = {
-    backup: ["Backup", "ok"],
-    syncing: ["Catching up", "busy"],
-    discovering: ["Looking for the group", "busy"],
-    electing: ["Holding an election", "busy"],
-    waiting: ["Waiting for the winner", "busy"],
-  };
-  const [word, tone] = words[s.role];
-  return { word, tone };
 }
