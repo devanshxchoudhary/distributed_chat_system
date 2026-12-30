@@ -1,6 +1,6 @@
 # How to test the project
 
-This page lists every check that exists today (phases 1 to 5). Do the setup in
+This page lists every check that exists today (phases 1 to 6). Do the setup in
 [running.md](running.md) first and activate the venv.
 
 ## 1. Run all checks (the same four as CI)
@@ -12,13 +12,23 @@ mypy src                # type checker (strict mode)
 pytest -v               # all automated tests
 ```
 
-Expected result on 28 Dec 2026: ruff and mypy report no problems, and pytest
-prints `196 passed` in about 3 minutes (`tests/failure` alone needs about 2). (Two discovery tests are *skipped*
+Once, before the first run, install the browser for the 12 tests in `tests/e2e`:
+
+```bash
+python -m pip install -e ".[dev,e2e]"
+python -m playwright install chromium
+```
+
+Without it these 12 tests are skipped, and the other 206 still run.
+
+Expected result on 29 Dec 2026: ruff and mypy report no problems, and pytest
+prints `218 passed` in about 5 minutes. (Two discovery tests are *skipped*
 instead of passed on a machine where UDP broadcast cannot reach the machine
 itself, for example with no network at all. On GitHub they run.)
 
 GitHub runs the same four commands on every pull request and every push to
-`main` (see `.github/workflows/ci.yml`). A pull request is only merged when
+`main` (see `.github/workflows/ci.yml`), with the browser tests. It also builds the web pages
+and checks that `web/dist` is the result of `web/src`. A pull request is only merged when
 they pass.
 
 ## 2. Run only some tests
@@ -29,13 +39,14 @@ pytest tests/election                     # failure detector, Bully election, ep
 pytest tests/network                      # real TCP and UDP sockets inside one process
 pytest tests/multicast                    # sequencer, hold-back queue, majority, 20% loss (~1 s)
 pytest tests/failure                      # crashes, restarts, network splits (~2 min)
+pytest tests/e2e                          # a real browser against real nodes (~3 min)
 DCHAT_RANDOM_RUNS=1000 pytest tests/failure/test_random_crashes.py    # 1,000 random runs (~3 min)
 DCHAT_FAILOVER_RUNS=20 pytest tests/failure/test_leader_takeover.py   # the kill 20 times (~3 min)
 pytest tests/unit/test_framing.py -v      # one file
 pytest -k reconnect -v                    # every test with "reconnect" in its name
 ```
 
-## 3. What the 196 tests check
+## 3. What the 218 tests check
 
 ### `tests/unit/test_framing.py` (9 tests): TCP framing
 
@@ -316,6 +327,37 @@ kill -9: `leader-crash`, `backup-crash`, `partition` and `all-crash`.
 - the split command answers 403 unless the node was started with `--allow-fault-commands`;
 - a port that is already in use gives an error at start.
 
+### `tests/network/test_websocket.py` (10 tests): browsers and nodes (R19 to R21)
+
+Real nodes and real WebSockets, but a small Python client instead of a browser
+(`tests/support/browser.py`).
+
+- two clients on different nodes get the same 40 messages in the same order, and a late one gets them all;
+- the status names the leader, all nodes and who is online on every node;
+- **a client whose node stops goes on at another node** and misses and repeats nothing;
+- **a message sent again through two other nodes is delivered once**;
+- without a majority the answer is `no_majority`, and the message is delivered later;
+- during a network split a client moves from the small to the big side and sends its message
+  again; after the repair it is there once;
+- five kinds of bad messages get an ERROR and the connection goes on; the first message must be CLIENT_HELLO;
+- pages from other web sites are refused, pages from our own nodes are not;
+- `/status` and `/events` report the election, the recovery and a stopped member.
+
+### `tests/e2e/` (12 tests): a real browser (R19 to R21, phase 6 acceptance)
+
+Chromium, controlled by Playwright, against three real node processes with the real time-outs.
+
+- `test_chat.py` (3): two browsers write at the same time and show **the same order**; text that
+  looks like HTML is shown as text; without a majority the page says so and keeps the message, also
+  over a reload;
+- `test_failover.py` (5): **kill -9 of the browser's node in the middle of 40 messages**, once a
+  backup and once the leader: both browsers end with the same numbers 1 to 40. A frozen node is left
+  after 3 s. All nodes die and two come back: the page finds them. A user moves by hand;
+- `test_dashboard.py` (3): **a killed node is red within 2 s**, and the new leader and its epoch
+  appear; the dashboard goes on when the node it was loaded from dies; a cut-off leader is shown with
+  `Leader, no majority`;
+- `test_lab.py` (1): clicks through all four guided demos of `scripts/demo.py` to the end.
+
 ### `tests/failure/test_leader_takeover.py` (1 test): phase 3 acceptance (R7)
 
 Runs `scripts/failover_trial.py` once: three real node processes with the real
@@ -381,13 +423,13 @@ Do these by hand before a demo. Each one takes about a minute.
 | M16 | Guided demo **Missed messages** | the row of node-a stops during the ten messages and fills up after its restart |
 | M17 | Guided demo **Network split** | node-c shows `Leader, no majority` and 1 waiting message; after the repair all three rows look the same |
 | M18 | `python scripts/simulate_failure.py leader-crash`, then `backup-crash`, `partition`, `all-crash` | each ends with `ok: ...` |
-| M19 | While node-a runs, open `http://127.0.0.1:8001/api/status` | its role, epoch, leader and message numbers as JSON |
+| M19 | While node-a runs, open `http://127.0.0.1:8001/status` | its role, epoch, leader and message numbers as JSON |
+| M20 | Chat in two browser tabs, then stop alice's node: [running.md section 13](running.md#13-chat-in-the-browser-and-the-dashboard) | alice's page names the node it moved to; both tabs show the same messages and numbers |
+| M21 | Keep the dashboard open while you do M20 | the stopped node turns red at once; if it led, a new leader appears after about 3 s |
+| M22 | `python scripts/demo.py`, guided demo **Browser moves**, with the chat window next to it | all 5 steps get a tick, and the chat window says that it was moved |
 
 ## 5. Not testable yet
 
-- The chat page over WebSocket, with a browser that moves to another node, is not built (phase 6).
-- The demo page has no automated browser test. We clicked through its three
-  guided demos with a scripted browser (Playwright) on 28 Dec 2026, and all 12 steps
-  were ticked. A test for this in CI comes with the chat page in phase 6.
+- The browser tests only use Chromium. Firefox and Safari have not been tried.
 - Nothing has been tried on two physical laptops yet, including a real network
   split between them (phase 7).

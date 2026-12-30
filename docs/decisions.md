@@ -325,3 +325,34 @@ The demo page is separate from the chat page of phase 6. `scripts/demo.py` start
 and kills the node processes, which a node could not do for itself, and passes on what the
 nodes' HTTP API reports. The page and the script do no distributed work. FastAPI and
 Uvicorn, planned for phase 6, are therefore already used by `api/server.py`.
+
+## D24. The browser remembers its place, not the node (29 Dec 2026)
+
+The blueprint's fifth table, `client_sessions`, is not built. It would have stored the last number each
+browser saw, on the node the browser is connected to. But that number is needed exactly when this
+node is dead. So the browser keeps it and says it in CLIENT_HELLO, and any node can go on from there.
+
+The page keeps name, waiting messages and known nodes in `sessionStorage`, not in `localStorage` as
+planned. It belongs to one tab, so two tabs can be two users in a demo on one laptop. After a reload the page
+asks for the history from number 1, because the messages themselves are not stored in the browser.
+
+## D25. A browser waits for the delivery, not for the CLIENT_ACK (29 Dec 2026)
+
+The blueprint lets the browser resend "unacknowledged" messages. An acknowledged message can still be
+lost if the leader crashes before a majority has it (the same reason as in D21). So the browser
+keeps every message until MESSAGE_DELIVER brings it back.
+
+A node without a majority does not send its browsers away. It says `no_majority`, and the user may move by hand.
+During an election every node is without a majority for a moment, so moving at once would only cause unrest.
+
+## D26. The dashboard asks every node directly (29 Dec 2026)
+
+It would be simpler to ask one node for everything. But then the picture would be that node's opinion, and
+it would be gone together with that node. For this a page from one node must be allowed to read from
+another, so each node checks the `Origin` header against the nodes in its group view.
+
+## D27. A small library for the WebSocket, and Playwright for tests (29 Dec 2026)
+
+Uvicorn needs the `websockets` package to speak the browser's WebSocket protocol. It is used between browser
+and node only. The nodes still use nothing but our own TCP and UDP code. Playwright, which controls the browser in
+`tests/e2e`, is an optional install and is never needed to run the project.

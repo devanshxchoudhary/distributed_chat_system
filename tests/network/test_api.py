@@ -44,7 +44,7 @@ async def test_status_send_and_read_messages(tmp_path: Path) -> None:
     node, port = await start_node(tmp_path, allow=False)
     try:
         await wait_until(lambda: node.status()["majority"])
-        code, status = await request(port, "/api/status")
+        code, status = await request(port, "/status")
         assert code == 200
         assert (status["node_id"], status["role"], status["majority"]) == ("node-a", "leader", True)
         code, sent = await request(port, "/api/messages", {"username": "alice", "content": "hi"})

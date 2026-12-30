@@ -99,7 +99,7 @@ class LocalCluster:
 
     def status(self, name: str) -> dict[str, Any]:
         """The node's status, or {} if it is not running (or not ready yet)."""
-        return (self.call(name, "/api/status") or {}) if self.running(name) else {}
+        return (self.call(name, "/status") or {}) if self.running(name) else {}
 
     def say(self, name: str, content: str, username: str | None = None) -> bool:
         body = {"username": username or f"user-{name}", "content": content}

@@ -5,12 +5,15 @@
 This program does three things and no distributed work at all:
 
 * it starts node-a, node-b and node-c as separate OS processes;
-* it serves the React page (already built, in ``web/dist``);
+* it serves the crash lab, a React page (already built, in ``web/dist``);
 * it passes the page's buttons on: kill -9, start, cut the network, send a message.
 
-Everything the page shows comes from the nodes themselves: ``GET /api/status`` and
+Everything the page shows comes from the nodes themselves: ``GET /status`` and
 ``GET /api/messages`` of each node, and the nodes' own log files. A new folder is
 used every time (``data/demo/...``), so every demo starts with an empty history.
+
+The chat page and the dashboard are not served here: every node serves them itself.
+"Open chat" on a node's card goes to that node.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from typing import Annotated, Any, Literal
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from local_cluster import ROOT, LocalCluster
 from pydantic import BaseModel, Field
@@ -129,7 +133,12 @@ def make_app(net: LocalCluster) -> FastAPI:
         status = net.status(name)
         after = max(0, status.get("delivered_seq", 0) - HISTORY)
         messages = net.call(name, f"/api/messages?after={after}") if status else None
-        return {"running": net.running(name), "status": status or None, "messages": messages or []}
+        return {
+            "running": net.running(name),
+            "url": f"http://127.0.0.1:{net.api[name]}",  # the node's own chat page
+            "status": status or None,
+            "messages": messages or [],
+        }
 
     @app.get("/demo/state")
     async def state(after: int = 0) -> dict[str, Any]:
@@ -169,6 +178,10 @@ def make_app(net: LocalCluster) -> FastAPI:
     def heal() -> None:
         with lock:
             net.split()
+
+    @app.get("/")
+    async def lab() -> FileResponse:
+        return FileResponse(DIST / "lab.html")
 
     app.mount("/", StaticFiles(directory=DIST, html=True))
     return app

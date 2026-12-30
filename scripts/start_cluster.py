@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +24,9 @@ def main(names: list[str]) -> int:
             return 2
         cmd = [sys.executable, str(ROOT / "scripts" / "start_node.py"), str(config)]
         procs.append(subprocess.Popen(cmd, cwd=ROOT))
-        print(f"started {name} (pid {procs[-1].pid})")
+        port = tomllib.loads(config.read_text(encoding="utf-8")).get("api_port", 0)
+        page = f", chat page http://127.0.0.1:{port}" if port else ""
+        print(f"started {name} (pid {procs[-1].pid}){page}", flush=True)
     try:
         while all(p.poll() is None for p in procs):
             time.sleep(0.5)

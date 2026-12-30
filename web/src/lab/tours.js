@@ -1,9 +1,11 @@
-// The three guided demos. Each step has a text, maybe a button, and a check that looks at
+// The guided demos. Each step has a text, maybe a button, and a check that looks at
 // what the nodes really report. A step is ticked only when its check becomes true.
-import { NAMES, USERS, actions, lastNumber, leaderOf, sameHistory } from "./cluster.js";
+import { NAMES, USERS, actions, chatUrl, lastNumber, leaderOf, sameHistory } from "./cluster.js";
 
 const AB = ["node-a", "node-b"];
 const everyoneHas = (state, names, count) => names.every((n) => lastNumber(state, n) >= count);
+const aliceIsOn = (state, names) =>
+  names.some((n) => state.nodes[n].status?.users[n]?.includes("alice"));
 const sayAll = async (names, text) => {
   for (const n of names) await actions.say(n, `${text} from ${USERS[n]}`);
 };
@@ -47,6 +49,48 @@ export const TOURS = [
         run: () => actions.start("node-c"),
         done: (s, start) =>
           leaderOf(s) === "node-c" && sameHistory(s) && everyoneHas(s, NAMES, start.last + 5),
+      },
+    ],
+  },
+  {
+    id: "browser",
+    name: "Browser moves",
+    ready: (s) => leaderOf(s) === "node-c",
+    steps: [
+      {
+        text: "Open the chat page as alice, connected to node-a.",
+        why: "It opens in a second window. Put the two windows side by side.",
+        button: "Open the chat",
+        run: (s) => window.open(chatUrl(s.nodes["node-a"]), "_blank"),
+        done: (s) => aliceIsOn(s, ["node-a"]),
+      },
+      {
+        text: "Bob, on node-b, says hello to her.",
+        why: "Her message list and the one on node-b show the same number for it.",
+        button: "Send as bob",
+        run: () => actions.say("node-b", "hello alice"),
+        done: (s, start) => everyoneHas(s, NAMES, start.last + 1),
+      },
+      {
+        text: "Kill node-a, the node alice is connected to.",
+        why: "Her page notices that the connection is gone and tries the next node it knows.",
+        button: "Kill node-a",
+        run: () => actions.kill("node-a"),
+        done: (s) => !s.nodes["node-a"].running && aliceIsOn(s, ["node-b", "node-c"]),
+      },
+      {
+        text: "Write something in her window, and let bob answer.",
+        why: "Her page told the new node which number it saw last. So she misses nothing and sees nothing twice.",
+        button: "Answer as bob",
+        run: () => actions.say("node-b", "you are still here!"),
+        done: (s, start) => everyoneHas(s, ["node-b", "node-c"], start.last + 2),
+      },
+      {
+        text: "Start node-a again.",
+        why: "It catches up from the others. Alice stays where she is, but she can click node-a to go back.",
+        button: "Start node-a",
+        run: () => actions.start("node-a"),
+        done: (s) => leaderOf(s) === "node-c" && sameHistory(s),
       },
     ],
   },

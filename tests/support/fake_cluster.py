@@ -23,7 +23,7 @@ from pathlib import Path
 from dchat.network.connections import PeerDown, PeerUp, Received
 from dchat.node.clock import ManualClock
 from dchat.node.node_manager import ChatInput, NodeManager, Tick
-from dchat.protocol.messages import Envelope, HelloPayload
+from dchat.protocol.messages import ChatMessage, Envelope, HelloPayload
 from dchat.storage.database import Entry
 from tests.support.helpers import node_config
 
@@ -142,7 +142,10 @@ class FakeCluster:
 
     # -- chat and checks ------------------------------------------------------------------------
     def say(self, name: str, text: str) -> None:
-        self.nodes[name].handle(ChatInput(name, text, str(uuid.uuid4())))
+        message = ChatMessage(
+            message_id=str(uuid.uuid4()), client_id=name, username=name, content=text
+        )
+        self.nodes[name].handle(ChatInput(message))
 
     def _delivered(self, name: str, entry: Entry) -> None:
         message_id = entry.message.message_id
